@@ -179,19 +179,20 @@ async def handle_patcher_download(request: web.Request) -> web.Response:
 
 
 async def handle_index(request: web.Request) -> web.Response:
-    """Report which devices are registered — a liveness probe for humans.
+    """A liveness probe: the service is up, and how many devices it has.
 
     Returns:
-        ``{"service": "petkit-local", "devices": [{type, id, sn, online}, ...]}``.
-        Not part of the PetKit protocol; the web panel is served by
-        `web/panel.py` on its own port.
+        ``{"service": "petkit-local", "devices": <count>}``. Not part of the
+        PetKit protocol.
+
+    It used to list every device's id and serial number. This port answers
+    anyone on the network, and an id or serial is exactly what the unsigned
+    boot endpoints (`dev_signup`, `dev_only_iot_device_info_v2`) want before
+    they hand out a device's secrets, so the directory is gone. The admin
+    panel, behind its login, still shows every device.
     """
-    registry = request.app["registry"]
-    devices = [
-        {"type": d.device_type, "id": d.petkit_id, "sn": d.serial_number, "online": d.online}
-        for d in registry.all()
-    ]
-    return web.json_response({"service": "petkit-local", "devices": devices})
+    return web.json_response({"service": "petkit-local",
+                              "devices": len(request.app["registry"].all())})
 
 
 async def handle_catchall(request: web.Request) -> web.Response:

@@ -19,6 +19,7 @@ PetKit cloud (see the CHANGELOG's "Fidelity" entry); do not simplify them to
 """
 from __future__ import annotations
 
+import logging
 import time
 
 from aiohttp import web
@@ -29,12 +30,15 @@ from petkit_local.events.ingest import (
     apply_derived_state, apply_state_snapshot, entity_for_event, from_event_report,
     parse_event_report_form,
 )
+from petkit_local.http.device_auth import strip_secrets, withhold_secrets
 from petkit_local.http.handlers._common import (
     device_id, no_device_response, request_device,
 )
 from petkit_local.media.crypto import resolve_key_string as _get_aes_key
 from petkit_local.utils.capture import capture_record
 from petkit_local.web.api.sounds import sound_list_for_device
+
+log = logging.getLogger(__name__)
 
 
 async def handle_sync_time(request: web.Request) -> web.Response:
@@ -87,21 +91,34 @@ async def handle_oss_sts(request: web.Request) -> web.Response:
         Device rather than the usual empty result, because that is the shape
         devices in the field already receive here and what the firmware does
         with a short one is untested.
+
+    The AES key decrypts every upload — with the raw files, every recording
+    the camera ever made — so it goes only to a caller that could be a device:
+    an identified device, validly signed if it is one that signs (measured on
+    a T6: this request always is, http/device_auth.py). An unidentified caller
+    keeps the full shape with a placeholder key, which is all a caller that
+    cannot even name a device needs.
     """
     config = request.app["config"]
     device = request_device(request)
     bucket_endpoint = config.get("bucket_endpoint", "")
     aes_key = _get_aes_key(config)
     if device:
-        return web.json_response(payloads.to_oss_sts(device, bucket_endpoint, aes_key))
+        payload = payloads.to_oss_sts(device, bucket_endpoint, aes_key)
+        if withhold_secrets(request, device):
+            payload = strip_secrets(payload)
+        return web.json_response(payload)
 
     # A throwaway Device, never registered: it only exists to render the payload
     # (see the docstring on why an unidentified caller gets a full block), and
     # minting a registry entry from an unidentified request is exactly what
-    # `handlers/_common.py` refuses to do.
+    # `handlers/_common.py` refuses to do. An empty key renders the documented
+    # all-zero placeholder in `payloads.to_oss_sts`.
+    log.warning("dev_oss_sts from a caller naming no known device (%s): answered with "
+                "a placeholder key, not the real one", request.remote)
     x_dev = request.get("x_device", {})
     fallback = Device(device_type=x_dev.get("type", "unknown"), petkit_id=device_id(request) or 0)
-    return web.json_response(payloads.to_oss_sts(fallback, bucket_endpoint, aes_key))
+    return web.json_response(payloads.to_oss_sts(fallback, bucket_endpoint, ""))
 
 
 async def handle_video_device_info(request: web.Request) -> web.Response:
@@ -133,7 +150,13 @@ async def handle_device_info(request: web.Request) -> web.Response:
     device = request_device(request)
     if device:
         ble_registry = request.app.get("ble_registry")
-        return web.json_response(payloads.to_device_info(device, ble_registry))
+        payload = payloads.to_device_info(device, ble_registry)
+        # The signing secret and a K3's pairing secret ride in here. A device
+        # that signs never asks unsigned, so an unsigned ask is somebody else
+        # (http/device_auth.py) and gets the same answer without them.
+        if withhold_secrets(request, device):
+            payload = strip_secrets(payload)
+        return web.json_response(payload)
     return no_device_response()
 
 
