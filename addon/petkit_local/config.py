@@ -273,6 +273,10 @@ class Config:
     # Enforce Aliyun HMAC sign. Default off = accept-all (like the reference
     # broker), so an algorithm/sign nuance never blocks a real device.
     mqtt_strict_auth: bool = False
+    #: Confine the device-facing broker: clients without a device identity only
+    #: from loopback (our bridge), and each device to its own topics. See
+    #: mqtt/acl.py — protective only together with `mqtt_strict_auth`.
+    mqtt_acl: bool = False
 
     #: Home Assistant's URL, e.g. `http://192.168.1.90:8123`. Set, the web
     #: panel admits only HA administrators (plus the emergency key in the data

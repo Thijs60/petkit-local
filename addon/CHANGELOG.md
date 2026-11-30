@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **MQTT access control (`--mqtt-acl`).** A client without a device identity is
+  accepted only from loopback (petkit-local's own bridge), and each device may
+  subscribe, publish and receive only on topics carrying its own product key
+  and device name. Until now any client on the network could read every
+  device's traffic and send commands to any device — even with strict auth,
+  since a non-device client id was always let in as "internal". Off by
+  default; use it together with `--mqtt-strict-auth`.
 - **Panel login for installs without Ingress.** With `--panel-auth-ha-url`, the
   web panel on port 8099 admits only Home Assistant administrators, via
   "Log in with Home Assistant" (HA's own login page, 2FA included). An
