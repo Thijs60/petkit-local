@@ -49,6 +49,7 @@ from petkit_local.http.handlers.upload_log import (
     handle_upload_log_token, handle_upload_log_done,
 )
 from petkit_local.http.handlers.stubs import (
+    handle_control_ready,
     handle_sync_time,
     handle_ota_check,
     handle_oss_sts,
@@ -111,6 +112,7 @@ def create_app(registry: DeviceRegistry, config: dict) -> web.Application:
         app.router.add_route("*", f"{p}/dev_serverinfo", handle_serverinfo)
         app.router.add_route("*", f"{p}/dev_state_report", handle_state_report)
         app.router.add_route("*", f"{p}/dev_syncTime", handle_sync_time)
+        app.router.add_route("*", f"{p}/dev_control_ready", handle_control_ready)
         app.router.add_route("*", f"{p}/dev_ota_check", handle_ota_check)
         app.router.add_route("*", f"{p}/dev_ota_heartbeat", handle_ota_check)
         app.router.add_route("*", f"{p}/dev_ota_start", handle_event_report)

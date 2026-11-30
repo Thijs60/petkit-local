@@ -853,3 +853,18 @@ async def test_a_device_offering_nothing_stable_is_still_refused():
         assert not reg.all()
     finally:
         await client.close()
+
+
+async def test_control_ready_gets_an_explicit_go_ahead():
+    """A T6 asks `dev_control_ready?ready=1&control=8` right after a Pack
+    command, and froze on the catch-all's empty `{"result": {}}`. The answer
+    is a guess (see handle_control_ready); this pins that it is no longer the
+    catch-all's."""
+    reg = DeviceRegistry()
+    client = await _client(reg)
+    try:
+        r = await client.get("/6/t6/dev_control_ready", params={"ready": 1, "control": 8})
+        assert r.status == 200
+        assert await r.json() == {"result": "success"}
+    finally:
+        await client.close()

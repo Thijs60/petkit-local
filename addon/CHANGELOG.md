@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Pack Waste no longer freezes a Purobot Ultra (attempt).** After a remote
+  Pack the T6 asks `dev_control_ready?ready=1&control=8`; that request had no
+  handler, and on the catch-all's empty answer the box froze and dropped MQTT.
+  It is now answered `{"result": "success"}` — a guess at the real cloud's
+  answer, to be replaced by a capture if it is not enough.
 - **Secrets in `dev_device_info` go only to signed requests from a device that
   signs.** The first validly signed request marks a device as one that signs
   (kept across restarts); from then on an unsigned or forged request in its

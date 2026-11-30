@@ -53,6 +53,27 @@ async def handle_sync_time(request: web.Request) -> web.Response:
     return web.json_response({"result": int(time.time())})
 
 
+async def handle_control_ready(request: web.Request) -> web.Response:
+    """`dev_control_ready` — the device asks for a go-ahead on a remote action.
+
+    Observed on a T6 (fw 951): a `thing.service.start` with `start_action: 8`
+    (Pack, see `ha/entities/buttons.py`) is answered within ~50 ms by
+    `GET dev_control_ready?ready=1&control=8`, and the box shows "double click
+    to pack". Answered with the catch-all's `{"result": {}}`, the box froze and
+    dropped its MQTT session 0.1-0.2 s later, every time.
+
+    Returns:
+        ``{"result": "success"}``. **A GUESS**, not a capture: it is the shape
+        PetKit's other acknowledgements take (`dev_event_report`). If a device
+        still freezes on it, a proxied capture of the real cloud's answer to
+        this request is what settles it.
+    """
+    log.info("dev_control_ready from %s: control=%s ready=%s",
+             request.headers.get("User-Agent", "?"),
+             request.query.get("control"), request.query.get("ready"))
+    return web.json_response({"result": "success"})
+
+
 async def handle_ota_check(request: web.Request) -> web.Response:
     """`dev_ota_check` / `dev_ota_heartbeat` — report that no firmware update exists.
 
