@@ -214,6 +214,7 @@ async def start_broker(
     certfile: str = "",
     keyfile: str = "",
     strict_auth: bool = False,
+    acl: bool = False,
     hub: EventHub | None = None,
 ) -> Broker:
     """Start the embedded broker and hand the auth plugin its dependencies.
@@ -228,6 +229,8 @@ async def start_broker(
         tls_port/certfile/keyfile: Only consulted when `tls` is set; a missing
             cert is generated. If it cannot be, the broker still starts without
             the TLS listener — a plain-HTTP device keeps working.
+        acl: Confine non-device clients to loopback and each device to its
+            own topics (mqtt/acl.py). Meaningful together with `strict_auth`.
         strict_auth: Reject devices that fail signature validation. Off by
             default (see AliyunAuthPlugin).
 
@@ -254,7 +257,10 @@ async def start_broker(
     config = BrokerConfig(
         listeners=listeners,
         timeout_disconnect_delay=2,
-        plugins={"petkit_local.mqtt.auth.AliyunAuthPlugin": {}},
+        # The ACL plugin's presence is what switches amqtt's topic filtering
+        # on, so it is listed only when wanted.
+        plugins={"petkit_local.mqtt.auth.AliyunAuthPlugin": {},
+                 **({"petkit_local.mqtt.acl.DeviceTopicACLPlugin": {}} if acl else {})},
     )
 
     broker = Broker(config)
@@ -268,9 +274,10 @@ async def start_broker(
             if isinstance(obj, AliyunAuthPlugin):
                 obj.set_registry(registry)
                 obj.set_strict(strict_auth)
+                obj.set_acl(acl)
                 obj.set_hub(hub)
                 obj.set_broker(broker)
-                log.info("AliyunAuthPlugin registered (strict=%s)", strict_auth)
+                log.info("AliyunAuthPlugin registered (strict=%s, acl=%s)", strict_auth, acl)
                 break
         else:
             # Not fatal, but worth shouting about: without the plugin the

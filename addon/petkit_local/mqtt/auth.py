@@ -154,6 +154,9 @@ class AliyunAuthPlugin(BaseAuthPlugin):
         # fail-open so a sign/algorithm mismatch never blocks a real device;
         # set strict=True to actually enforce.
         self._strict = False
+        #: `mqtt_acl`: a non-device client id is accepted from loopback only
+        #: (see mqtt/acl.py). Off, any such id is "internal", from anywhere.
+        self._acl = False
         #: petkit_id -> the Session we last accepted for it. Only used to tell a
         #: take-over's teardown apart from a real disconnect; see
         #: `on_broker_client_disconnected`.
@@ -170,6 +173,10 @@ class AliyunAuthPlugin(BaseAuthPlugin):
     def set_strict(self, strict: bool) -> None:
         """Enable rejection of unknown devices and bad signatures."""
         self._strict = strict
+
+    def set_acl(self, acl: bool) -> None:
+        """Accept non-device clients only from loopback (`mqtt/acl.py`)."""
+        self._acl = acl
 
     def set_hub(self, hub: EventHub | None) -> None:
         """Supply the web-panel event hub that receives connection attempts."""
@@ -406,7 +413,8 @@ class AliyunAuthPlugin(BaseAuthPlugin):
         """Decide whether one CONNECT may proceed (amqtt's auth hook).
 
         A client whose id is not in the Aliyun shape at all is our own bridge,
-        and is always allowed: only devices are authenticated here.
+        and is allowed — from anywhere by default, from loopback only with
+        `set_acl` (see mqtt/acl.py). Only devices are authenticated here.
 
         Returns:
             True to accept. False is returned only under `set_strict` — the
@@ -425,6 +433,16 @@ class AliyunAuthPlugin(BaseAuthPlugin):
 
         parsed = parse_client_id(client_id)
         if not parsed:
+            if self._acl:
+                # Imported here: mqtt/acl.py imports this module for
+                # parse_client_id, and only the ACL path needs the helper.
+                from petkit_local.mqtt.acl import is_loopback  # noqa: PLC0415
+                remote = getattr(session, "remote_address", None)
+                if not is_loopback(remote):
+                    log.warning("MQTT ACL: refused non-device client %r from %s - only "
+                                "petkit-local itself may connect without a device identity",
+                                client_id, remote)
+                    return False
             log.debug("Non-Aliyun client '%s' - allowing (internal)", client_id)
             return True
 

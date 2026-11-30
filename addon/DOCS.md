@@ -102,6 +102,19 @@ on the panel login:
 Neither changes the device-facing ports below; a device cannot log in to Home
 Assistant.
 
+**The device-facing MQTT broker** lets any client that connects subscribe to
+`#` and publish commands to any device, and a client id without the Aliyun
+device shape counts as "internal" even under `mqtt_strict_auth`. Two flags
+close that:
+
+- `--mqtt-acl` — only petkit-local itself (from inside the container) may
+  connect without a device identity, and each device may use only topics that
+  carry its own product key and device name. A refusal is logged as
+  `MQTT ACL: refused …`; if a device stops responding after you turn this on,
+  that line names the topic.
+- `--mqtt-strict-auth` — reject devices whose signature does not match. Use
+  both: without strict auth a client can still claim to be a device.
+
 Web Bluetooth provisioning needs a secure context. This app deliberately does
 not manufacture one for you with a second, self-signed HTTPS port — that would
 publish the whole API to the LAN again. Provisioning needs Home Assistant served
