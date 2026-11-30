@@ -16,6 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from petkit_local.config import PANEL_LIVE_KEYS
 from petkit_local.devices.registry import DeviceRegistry
 from petkit_local.devices.ble import BLERegistry
+from petkit_local.ha import commands as ha_commands
 from petkit_local.ha.categories import get_entities_for_device
 from petkit_local.ha.commands import ALL_ACTIONS
 from petkit_local.web.hub import EventHub
@@ -441,14 +442,20 @@ async def test_action_form_records_a_consumable_reset_like_the_entity_form():
         await c.close()
 
 
-async def test_action_and_entity_forms_have_the_same_side_effects():
+async def test_action_and_entity_forms_have_the_same_side_effects(monkeypatch):
     """The two request forms are the same press and must stay interchangeable.
 
     Compared on the SHAPE of what each left behind — which config keys, which
     consumables — rather than the values, because a reset stamps `time.time()`
     and the envelope carries an epoch id, so two calls a millisecond apart are
     legitimately different.
+
+    The feed id inside `params` is pinned for the same reason: it carries the
+    seconds since local midnight (`ha/commands.py::_feed_id`), so two presses
+    straddling a second boundary differ there too. That made this test fail
+    at random, roughly once per few hundred runs.
     """
+    monkeypatch.setattr(ha_commands, "_feed_id", lambda now=None: "r_20260801_72849_72849-1")
     def _shape(dev):
         cfg = {k: sorted(v) if isinstance(v, dict) else "set" for k, v in dev.config.items()}
         return sorted(cfg.items())
