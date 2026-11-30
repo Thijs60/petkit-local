@@ -99,6 +99,59 @@ async def test_every_request_is_judged_and_still_answered():
         await client.close()
 
 
+async def _device_info(client, d, header):
+    headers = {"X-Device": header} if header else {}
+    params = {} if header else {"id": d.petkit_id}
+    return await (await client.get("/6/t5/dev_device_info", headers=headers,
+                                   params=params)).json()
+
+
+async def test_once_a_device_signs_an_unsigned_ask_gets_no_secrets():
+    reg, d = _device()
+    app = create_app(reg, dict(CONFIG))
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        # Before the device has ever signed: today's behaviour, secret included.
+        assert "secret" in (await _device_info(client, d, None))["result"]
+        assert d.signs_requests is False
+
+        signed = await _device_info(client, d, x_device_header(d))
+        assert signed["result"]["secret"] == d.signing_secret
+        assert d.signs_requests is True
+
+        # From now on an unsigned or forged ask is not the device.
+        bare = await _device_info(client, d, None)
+        forged = await _device_info(client, d, f"id={d.petkit_id}&nonce=x&timestamp=1"
+                                               f"&type=T5&sign={'0' * 32}")
+        for answer in (bare, forged):
+            assert "secret" not in answer["result"]
+            # Same answer otherwise: no error for the firmware to retry on.
+            assert answer["result"]["id"] == d.petkit_id
+        # The device itself still gets everything.
+        again = await _device_info(client, d, x_device_header(d))
+        assert again["result"]["secret"] == d.signing_secret
+    finally:
+        await client.close()
+
+
+def test_strip_secrets_reaches_nested_credentials():
+    payload = {"result": {"secret": "s", "id": 1,
+                          "settings": {"k3Config": {"secret": "k3"}},
+                          "list": [{"deviceSecret": "m", "name": "x"}],
+                          "primaryAesKeyStr": "a", "standbyAesKeyStr": "b"}}
+    assert da.strip_secrets(payload) == {
+        "result": {"id": 1, "settings": {"k3Config": {}}, "list": [{"name": "x"}]}}
+
+
+def test_signing_is_remembered_across_a_restart():
+    reg, d = _device()
+    d.signs_requests = True
+    from petkit_local.devices.base import Device
+    assert Device.from_dict(d.to_dict()).signs_requests is True
+    assert Device.from_dict({"device_type": "t5", "petkit_id": 1}).signs_requests is False
+
+
 async def test_the_panel_shows_the_tally():
     ledger = da.SignatureLedger()
     ledger.note("dev_signup", da.VALID, None, 7)

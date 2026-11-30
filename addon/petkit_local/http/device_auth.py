@@ -130,16 +130,62 @@ def observe(request: Any, info: dict[str, Any] | None, device: Any) -> str:
     """Judge and record one device request. Never refuses anything.
 
     Called by `http/middleware/device.py` for every request on the device
-    port; the verdict is left on the request for whatever comes later.
+    port; the verdict is left on the request for `withhold_secrets`. A valid
+    signature also marks the device as one that signs (`Device.signs_requests`),
+    persisted with the registry.
     """
     result = verdict(info, device)
     request[VERDICT_KEY] = result
+    if result == VALID and device is not None and not getattr(device, "signs_requests", True):
+        device.signs_requests = True
+        registry = request.app.get("registry")
+        if registry is not None:
+            registry.mark_dirty()
+        log.info("Device %s signs its requests; its secrets now go only to signed "
+                 "requests in its name", getattr(device, "petkit_id", "?"))
     ledger = request.app.get(LEDGER_KEY)
     if ledger is not None:
         device_id = getattr(device, "petkit_id", None)
         if ledger.note(endpoint_of(request.path), result, info, device_id):
-            log.info("Device signature (observing, nothing refused): %s from %s -> %s",
+            log.info("Device signature: %s from %s -> %s",
                      endpoint_of(request.path),
                      device_id if device_id is not None else (info or {}).get("id", "?"),
                      result)
     return result
+
+
+# --- withholding ---------------------------------------------------------------
+
+#: Payload keys that carry a credential. Removed outright rather than blanked:
+#: the firmware's parsers look each key up individually and skip an absent one
+#: (see the K3 note in AGENTS.md), and the real device never receives this
+#: version anyway, because it signs.
+SECRET_KEYS = frozenset({"secret", "deviceSecret", "primaryAesKeyStr", "standbyAesKeyStr"})
+
+
+def withhold_secrets(request: Any, device: Any) -> bool:
+    """Whether this request must get its answer without credentials.
+
+    True only for a device known to sign (`Device.signs_requests`) when this
+    request is not validly signed, which makes it somebody else. A device that
+    has never signed keeps today's behaviour: some models (ESP32 feeders) send
+    no `X-Device` at all, and they must not lose their local cloud.
+    """
+    if device is None or not getattr(device, "signs_requests", False):
+        return False
+    if request.get(VERDICT_KEY) == VALID:
+        return False
+    log.warning("Withheld secrets from a %s %s request for device %s from %s; "
+                "the device itself signs this request",
+                request.get(VERDICT_KEY, "?"), endpoint_of(request.path),
+                getattr(device, "petkit_id", "?"), request.remote)
+    return True
+
+
+def strip_secrets(value: Any) -> Any:
+    """A copy of a payload with every `SECRET_KEYS` entry removed, at any depth."""
+    if isinstance(value, dict):
+        return {k: strip_secrets(v) for k, v in value.items() if k not in SECRET_KEYS}
+    if isinstance(value, list):
+        return [strip_secrets(v) for v in value]
+    return value

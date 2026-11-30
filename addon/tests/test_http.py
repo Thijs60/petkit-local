@@ -757,15 +757,17 @@ async def test_patcher_download_404_for_missing_file():
         await client.close()
 
 
-async def test_index_lists_devices():
+async def test_index_says_it_is_up_without_naming_any_device():
+    """The device port answers anyone, and an id or serial is what the unsigned
+    boot endpoints want before they hand out secrets — so `/` gives a count."""
     reg = DeviceRegistry()
     client = await _client(reg)
     try:
         await client.post("/6/t5/dev_signup", headers=HDR)
         r = await client.get("/")
         data = await r.json()
-        assert data["service"] == "petkit-local"
-        assert any(d["id"] == 100 for d in data["devices"])
+        assert data == {"service": "petkit-local", "devices": 1}
+        assert "100" not in await r.text()
     finally:
         await client.close()
 

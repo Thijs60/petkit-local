@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Secrets in `dev_device_info` go only to signed requests from a device that
+  signs.** The first validly signed request marks a device as one that signs
+  (kept across restarts); from then on an unsigned or forged request in its
+  name gets the same answer without the signing secret or a K3's pairing
+  secret, and a warning is logged. Devices that never sign are unaffected.
+  The boot endpoints `dev_signup` and `dev_only_iot_device_info_v2` are NOT
+  covered: the firmware calls them unsigned.
+- **`/` on the device port no longer lists devices.** It answers with a count;
+  ids and serials were exactly what the unsigned boot endpoints ask for.
 - **Device signatures are checked (observe only).** Every device request's
   `X-Device` signature is verified against the secret petkit-local issued, and
   the result per endpoint (valid / invalid / unsigned / unknown device, with

@@ -29,6 +29,7 @@ from petkit_local.events.ingest import (
     apply_derived_state, apply_state_snapshot, entity_for_event, from_event_report,
     parse_event_report_form,
 )
+from petkit_local.http.device_auth import strip_secrets, withhold_secrets
 from petkit_local.http.handlers._common import (
     device_id, no_device_response, request_device,
 )
@@ -133,7 +134,13 @@ async def handle_device_info(request: web.Request) -> web.Response:
     device = request_device(request)
     if device:
         ble_registry = request.app.get("ble_registry")
-        return web.json_response(payloads.to_device_info(device, ble_registry))
+        payload = payloads.to_device_info(device, ble_registry)
+        # The signing secret and a K3's pairing secret ride in here. A device
+        # that signs never asks unsigned, so an unsigned ask is somebody else
+        # (http/device_auth.py) and gets the same answer without them.
+        if withhold_secrets(request, device):
+            payload = strip_secrets(payload)
+        return web.json_response(payload)
     return no_device_response()
 
 

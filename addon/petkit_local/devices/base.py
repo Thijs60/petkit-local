@@ -135,6 +135,11 @@ class Device:
     #: of the five fields hashed into that header's `sign`, so asking PetKit a
     #: question AS this device needs the device's own (`http/cloud_fetch.py`).
     wire_type: str = ""
+    #: Set the first time this device sends a request whose `X-Device`
+    #: signature checks out (`http/device_auth.py`), and kept. From then on an
+    #: unsigned request in its name is not the device, so it is answered
+    #: without secrets. A device that never signs keeps today's behaviour.
+    signs_requests: bool = False
 
     mqtt_product_key: str = field(default_factory=generate_product_key)
     mqtt_device_name: str = ""
@@ -398,6 +403,9 @@ class Device:
             # without it, the first cloud fetch after a reboot signs with our
             # lowercase codename and is refused (`http/cloud_fetch.py`).
             "wire_type": self.wire_type,
+            # Must survive a restart: the box's first requests after a boot are
+            # exactly the ones an impostor would race it for.
+            "signs_requests": self.signs_requests,
             "mqtt_product_key": self.mqtt_product_key,
             "mqtt_device_name": self.mqtt_device_name,
             "mqtt_device_secret": self.mqtt_device_secret,
@@ -429,6 +437,7 @@ class Device:
         d.mqtt_device_name = data.get("mqtt_device_name", d.mqtt_device_name)
         d.mqtt_device_secret = data.get("mqtt_device_secret", d.mqtt_device_secret)
         d.api_secret = data.get("api_secret", d.api_secret)
+        d.signs_requests = bool(data.get("signs_requests", False))
         d.config = data.get("config", {})
         d.created_at = data.get("created_at", d.created_at)
         return d
