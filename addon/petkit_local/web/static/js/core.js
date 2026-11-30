@@ -10,6 +10,14 @@ const api = async (p, o) => {
   } catch (e) {
     return { error: e.message || 'network error' };
   }
+  // The login (web/auth.py) expired or was never made: back to it, and back
+  // here afterwards. Only ever answered when the panel login is on.
+  if (r.status === 401) {
+    location.assign(
+      BASE + 'auth/login?next=' + encodeURIComponent(location.pathname + location.search),
+    );
+    return { error: 'login required' };
+  }
   let body;
   try {
     body = await r.json();

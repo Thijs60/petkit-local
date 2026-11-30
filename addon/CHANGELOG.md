@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Panel login for installs without Ingress.** With `--panel-auth-ha-url`, the
+  web panel on port 8099 admits only Home Assistant administrators, via
+  "Log in with Home Assistant" (HA's own login page, 2FA included). An
+  emergency key generated into the data folder works when HA is down. Writes
+  and websocket upgrades from another origin are refused. Off by default; the
+  add-on is already behind Ingress.
+- **Password on the camera stream.** With `--rtsp-auth`, go2rtc's RTSP listener
+  requires the user `petkit` and a generated password, and the Camera Stream
+  URL sensor carries the full URL for Home Assistant's Generic Camera.
 - **Fixed: a freshly built image crashed at startup** with "Broker instance can't
   be started: Broker._create_ssl_context() missing 1 required positional
   argument: 'listener'". amqtt 0.12 turned that function from a staticmethod into

@@ -274,6 +274,18 @@ class Config:
     # broker), so an algorithm/sign nuance never blocks a real device.
     mqtt_strict_auth: bool = False
 
+    #: Home Assistant's URL, e.g. `http://192.168.1.90:8123`. Set, the web
+    #: panel admits only HA administrators (plus the emergency key in the data
+    #: folder) — see `web/auth.py`. Empty leaves the panel open to anyone who
+    #: can reach its port, which is right only behind HA Ingress (the add-on),
+    #: where HA's own login already stands in front of it.
+    panel_auth_ha_url: str = ""
+    #: Require a username and password on the camera RTSP stream (go2rtc).
+    #: The password is generated once into `{data_dir}/rtsp_password`; Home
+    #: Assistant gets the full URL, credentials included, in the Camera
+    #: Stream URL sensor.
+    rtsp_auth: bool = False
+
     # Seconds without a heartbeat or state report before a device is marked
     # offline (availability -> "offline" in HA).
     offline_timeout: int = 180

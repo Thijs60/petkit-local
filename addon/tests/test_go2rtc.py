@@ -2,6 +2,7 @@
 import asyncio
 
 import pytest
+import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -73,6 +74,35 @@ def test_the_rendered_config_binds_where_we_intend():
 
 def test_an_empty_stream_set_still_renders_valid_yaml():
     assert "streams:\n  {}" in g.render_config({}, "/data/go2rtc.log")
+
+
+def test_without_a_password_the_stream_stays_open_as_before():
+    out = g.render_config({"1": "http://d/main.flv"}, "/data/go2rtc.log")
+    assert "username" not in out and "password" not in out
+    assert g.rtsp_url(_cam(7), "nas") == f"rtsp://nas:{g.RTSP_PORT}/7"
+
+
+def test_a_password_guards_the_rtsp_listener_and_rides_in_the_url():
+    """`--rtsp-auth`: go2rtc demands the credentials, and the URL Home
+    Assistant is given carries them — the form its Generic Camera accepts."""
+    out = yaml.safe_load(g.render_config({"1": "http://d/main.flv"}, "/data/go2rtc.log",
+                                         rtsp_password="s3cr-t_x"))
+    assert out["rtsp"] == {"listen": f":{g.RTSP_PORT}", "username": g.RTSP_USER,
+                           "password": "s3cr-t_x"}
+    # Only RTSP: the API stays loopback-only and credential-free.
+    assert out["api"] == {"listen": "127.0.0.1:1984"}
+    assert g.rtsp_url(_cam(7), "nas", "s3cr-t_x") == \
+        f"rtsp://{g.RTSP_USER}:s3cr-t_x@nas:{g.RTSP_PORT}/7"
+    # A hand-picked password with URL-special characters is quoted.
+    assert "p%40ss%3Aw%2Fd@" in g.rtsp_url(_cam(7), "nas", "p@ss:w/d")
+
+
+def test_the_sidecar_hands_out_the_url_with_its_password(tmp_path, monkeypatch):
+    cam = _cam()
+    side = g.Go2rtc(_registry(cam), data_dir=str(tmp_path), rtsp_password="pw")
+    monkeypatch.setattr(g.Go2rtc, "running", property(lambda self: True))
+    monkeypatch.setattr(g, "advertised_host", lambda: "nas")
+    assert side.stream_url_for(cam).startswith(f"rtsp://{g.RTSP_USER}:pw@nas:")
 
 
 def test_wanted_needs_both_the_binary_and_a_camera(tmp_path, monkeypatch):

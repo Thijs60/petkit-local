@@ -23,6 +23,8 @@ from petkit_local.http.handlers.upload_file_info import wait_for_pending as wait
 from petkit_local.media.retention import RetentionSweeper
 from petkit_local.media.stitch import EpisodeStitcher
 from petkit_local.mqtt.broker import ensure_self_signed, start_broker
+from petkit_local.web.auth import PanelAuth
+from petkit_local.web.auth import describe as describe_panel_auth
 from petkit_local.web.panel import create_panel_app
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -150,6 +152,15 @@ async def start_background(services: Services, app_instance: web.Application) ->
     # BEFORE `runner.setup()`, which freezes the Application and makes a new
     # key a DeprecationWarning today and an error under aiohttp 4.
     panel["go2rtc"] = go2rtc
+    # Login in front of the panel when configured (web/auth.py). Installed
+    # here, before `runner.setup()` freezes the app, for the same reason as
+    # the line above.
+    panel_auth = None
+    if config.panel_auth_ha_url:
+        panel_auth = PanelAuth(config.panel_auth_ha_url, config.data_dir)
+        panel_auth.install(panel)
+        panel["panel_auth"] = panel_auth
+    log.info("Web panel login: %s", describe_panel_auth(panel_auth))
     runner = web.AppRunner(panel)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.web_port).start()

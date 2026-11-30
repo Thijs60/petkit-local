@@ -19,6 +19,7 @@
   </nav>
   <span class="grow"></span>
   <span id="wsState" class="pill">…</span>
+  {% if auth_enabled %}<a class="pill" href="auth/logout" title="Log out of the panel">Log out</a>{% endif %}
 </header>
 <main>
   <section id="tab-devices" role="tabpanel">
