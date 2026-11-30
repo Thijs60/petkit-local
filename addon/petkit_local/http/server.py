@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from petkit_local.http.device_auth import LEDGER_KEY, SignatureLedger
 from petkit_local.http.middleware import (
     device_middleware, logging_middleware, never_fail_middleware, proxy_middleware,
 )
@@ -94,6 +95,9 @@ def create_app(registry: DeviceRegistry, config: dict) -> web.Application:
         never_fail_middleware, logging_middleware, device_middleware, proxy_middleware])
     app["registry"] = registry
     app["config"] = config
+    # Tally of how each endpoint is signed (http/device_auth.py), read by the
+    # panel's /api/device-signatures.
+    app[LEDGER_KEY] = SignatureLedger()
 
     for ver in ("6",):
         p = f"/{ver}/{{device_type}}"

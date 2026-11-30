@@ -68,7 +68,9 @@ from petkit_local.web.api.pets import (
     api_pets_import, api_pets_list_create, api_pets_unbound,
 )
 from petkit_local.web.api.schedules import api_deferred_feed, api_save_schedule
-from petkit_local.web.api.settings import api_blocked, api_info, api_retention, api_settings
+from petkit_local.web.api.settings import (
+    api_blocked, api_device_signatures, api_info, api_retention, api_settings,
+)
 from petkit_local.web.api.sounds import (
     api_sounds_delete, api_sounds_list, api_sounds_play,
     api_sounds_select, api_sounds_upload,
@@ -241,6 +243,7 @@ def create_panel_app(registry: DeviceRegistry, ble_registry: BLERegistry | None,
     app.router.add_get("/api/settings", api_settings)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_get("/api/blocked", api_blocked)
+    app.router.add_get("/api/device-signatures", api_device_signatures)
     app.router.add_get("/api/retention", api_retention)
     app.router.add_post("/api/retention", api_retention)
 

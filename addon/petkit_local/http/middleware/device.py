@@ -113,4 +113,11 @@ async def device_middleware(request: web.Request, handler: Handler) -> web.Strea
     if "device_type" not in request and info and info.get("type"):
         request["device_type"] = info["type"].lower()
 
+    # Is the signature real? Recorded, never acted on yet (http/device_auth.py).
+    # Imported here: handlers/_common is a heavier import than a middleware
+    # wants at module load, and only this line needs it.
+    from petkit_local.http.device_auth import observe  # noqa: PLC0415
+    from petkit_local.http.handlers._common import request_device  # noqa: PLC0415
+    observe(request, info, request_device(request))
+
     return await handler(request)
