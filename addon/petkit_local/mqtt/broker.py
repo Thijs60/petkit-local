@@ -18,7 +18,7 @@ import logging
 import os
 import socket
 import ssl
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from amqtt.broker import Broker, BrokerConfig
 from amqtt.contexts import ListenerConfig
@@ -177,6 +177,34 @@ def ensure_self_signed(cert_path: str, key_path: str,
         return False
 
 
+def _accept_device_ciphers(broker: Broker) -> None:
+    """Make `broker`'s TLS listeners accept the cipher suites a device offers.
+
+    The device's mbedtls offers only RSA key-exchange and PSK suites — no
+    ECDHE, no DHE. Python 3.12's ssl.create_default_context() excludes plain
+    RSA (no forward secrecy), so the TLS handshake fails with no shared
+    cipher. `_create_ssl_context` is overridden to accept what the device sends.
+
+    The original is taken from the INSTANCE, not the class. amqtt 0.11 made it
+    a staticmethod `(listener)` and 0.12 an ordinary method `(self, listener)`;
+    `requirements.txt` allows both, and reading it off the class called the
+    0.12 method without `self`, so every fresh image failed at startup with
+    "missing 1 required positional argument: 'listener'". Off the instance it
+    is callable as `(listener)` on either version. The replacement is a plain
+    function set on the instance, which Python never binds, so amqtt's own
+    `self._create_ssl_context(listener)` calls it with exactly that.
+    """
+    original = broker._create_ssl_context
+
+    def device_friendly_ssl_context(listener: Any) -> ssl.SSLContext:
+        ctx = original(listener)
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        return ctx
+
+    broker._create_ssl_context = device_friendly_ssl_context
+
+
 async def start_broker(
     port: int = 1883,
     registry: DeviceRegistry | None = None,
@@ -230,21 +258,7 @@ async def start_broker(
     )
 
     broker = Broker(config)
-
-    # The device's mbedtls offers only RSA key-exchange and PSK suites — no
-    # ECDHE, no DHE. Python 3.12's ssl.create_default_context() excludes plain
-    # RSA (no forward secrecy), so the TLS handshake fails with no shared
-    # cipher. We override _create_ssl_context to accept what the device sends.
-    _orig = Broker._create_ssl_context
-
-    @staticmethod
-    def _device_friendly_ssl_context(listener):
-        ctx = _orig(listener)
-        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        return ctx
-
-    broker._create_ssl_context = _device_friendly_ssl_context
+    _accept_device_ciphers(broker)
 
     await broker.start()
 

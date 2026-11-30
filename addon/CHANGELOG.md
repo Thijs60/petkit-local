@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fixed: a freshly built image crashed at startup** with "Broker instance can't
+  be started: Broker._create_ssl_context() missing 1 required positional
+  argument: 'listener'". amqtt 0.12 turned that function from a staticmethod into
+  a method, and the hook widening the device TLS ciphers called it the 0.11 way.
+  It now works with both; the published 2.1.0 image predates amqtt 0.12 and was
+  unaffected.
 - **Visits the camera recognised nobody on are attributed by weight.** A weighed
   toilet visit with no face match goes to the ONE pet whose reference weight is
   within its tolerance (default ±300 g), and to nobody when that is ambiguous. A
