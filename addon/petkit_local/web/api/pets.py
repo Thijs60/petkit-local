@@ -23,13 +23,28 @@ from aiohttp import web
 from petkit_local.ai.pets import cloud_pets
 from petkit_local.events.store import MAX_FACES_PER_PET
 from petkit_local.http.cloud_fetch import CLOUD_TIMEOUT, CloudRefused, fetch_as_device
-from petkit_local.utils.coerce import to_int
+from petkit_local.utils.coerce import to_float, to_int
 from petkit_local.utils.paths import UnsafePathError, safe_join
 from petkit_local.web.api._common import (
     _cloud_upstream, _face_summaries, _json_body, _path_id, _pets_by_id,
 )
 
 log = logging.getLogger(__name__)
+
+_INVALID = object()
+
+
+def _grams(value: Any) -> Any:
+    """A weight field from the panel: grams > 0, None to clear, or `_INVALID`.
+
+    These feed the weight-attribution fallback, so garbage is skipped rather
+    than stored — a reference of 0 or "abc" would silently stop a cat being
+    recognised by weight, and a negative tolerance would match nobody.
+    """
+    if value is None or value == "":
+        return None
+    grams = to_float(value, None)
+    return grams if grams is not None and grams > 0 else _INVALID
 
 
 async def api_pets_list_create(request: web.Request) -> web.Response:
@@ -57,7 +72,9 @@ async def api_pets_list_create(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         device_ids = []
 
-    pet = await pet_registry.create(name, device_ids=device_ids, weight=body.get("weight"))
+    weight = _grams(body.get("weight"))
+    pet = await pet_registry.create(name, device_ids=device_ids,
+                                    weight=None if weight is _INVALID else weight)
     ha_publisher = request.app.get("ha_publisher")
     if ha_publisher is not None:
         await ha_publisher.publish_pet_discovery(pet)
@@ -112,8 +129,16 @@ async def api_pet_detail(request: web.Request) -> web.Response:
                 [int(x) for x in body["device_pet_ids"]])
         except (TypeError, ValueError):
             pass
-    if "weight" in body:
-        fields["weight"] = body["weight"]
+    # Grams, like the scale. A new configured weight also drops the learned
+    # one: the user is saying the reference is wrong, and an EWMA that kept
+    # its old value would ignore them for another dozen visits.
+    for key in ("weight", "weight_tolerance"):
+        if key in body:
+            value = _grams(body[key])
+            if value is not _INVALID:
+                fields[key] = value
+    if "weight" in fields:
+        fields["learned_weight"] = None
 
     pet = await pet_registry.update(pid, **fields)
     if pet is None:

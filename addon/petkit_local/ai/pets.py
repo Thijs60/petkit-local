@@ -24,14 +24,48 @@ import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from petkit_local.events import codes
+from petkit_local.events.normalize import _as_dict
+from petkit_local.events.models import ATTR_FACE, ATTR_MANUAL, ATTR_WEIGHT
 from petkit_local.media.transcode import normalize_face_photo
-from petkit_local.utils.coerce import to_int
+from petkit_local.utils.coerce import to_float, to_int
 from petkit_local.utils.paths import UnsafePathError, safe_join, sanitize_filename
 
 if TYPE_CHECKING:
     from petkit_local.events.store import EventStore
 
 log = logging.getLogger(__name__)
+
+#: How far (grams) a visit's weight may be from a pet's reference and still be
+#: theirs, when the pet sets no tolerance of its own. ±300 g separates the
+#: 4.6 kg and 3.9 kg cats this was tuned for with a 100 g no-man's land.
+DEFAULT_WEIGHT_TOLERANCE_G = 300.0
+
+#: EWMA weight of one new certain visit in the learned reference. 0.2 tracks a
+#: real trend within ~10 visits while one sandy-paws outlier moves it a fifth.
+WEIGHT_EWMA_ALPHA = 0.2
+
+
+def visit_weight(row: dict) -> float | None:
+    """The pet weight (grams) a TOILET report carries, else None.
+
+    Only a toilet visit weighs the cat; a pet-appeared episode has no weight
+    and a 0 is the scale saying it measured nothing.
+    """
+    if row.get("event_kind") != codes.KIND_TOILET:
+        return None
+    content = _as_dict(row.get("content_json"))
+    weight = to_float(content.get("pet_weight", content.get("petWeight")), None)
+    return weight if weight is not None and weight > 0 else None
+
+
+def reference_weight(pet: dict) -> float | None:
+    """What a pet is expected to weigh (grams): learned, else configured."""
+    for key in ("learned_weight", "weight"):
+        value = to_float(pet.get(key), None)
+        if value is not None and value > 0:
+            return value
+    return None
 
 # The generated name is substituted into the URL the device is handed
 # (`http://{host}/faces/{name}` in discern_pic_payload), which is built WITHOUT
@@ -369,6 +403,140 @@ class PetRegistry:
             if pet_ref in aliases:
                 return pet["id"]
         return None
+
+    # --- attribution ----------------------------------------------------------
+
+    async def attribute(self, row: dict) -> None:
+        """Decide `row["pet_id"]` and `row["attribution"]` before it is stored.
+
+        In order, first answer wins:
+
+        1. The stored row is a user correction (`manual`) — a device retrying
+           a report must not undo it.
+        2. The device recognised a face we can resolve (`face`).
+        3. A weighed toilet report whose session already has a certain
+           identity — the recognition result is often a SEPARATE report of the
+           same visit and may arrive first — inherits it.
+        4. A weighed toilet report matching exactly one pet's reference weight
+           (`weight`). Ambiguous or out-of-range stays unattributed: a wrong
+           name is worse than no name.
+
+        Steps 3 and 4 only ever touch the report carrying `pet_weight`, so
+        neither changes how many rows `pet_visit_stats` counts per visit.
+        """
+        existing = await self._store.get_event_by_uid(row.get("event_uid"))
+        if existing and existing.get("attribution") == ATTR_MANUAL:
+            row["pet_id"], row["attribution"] = existing.get("pet_id"), ATTR_MANUAL
+            return
+
+        pet_id = await self.resolve_pet_ref(row.get("pet_ref"))
+        if pet_id is not None:
+            row["pet_id"], row["attribution"] = pet_id, ATTR_FACE
+            return
+        row["pet_id"], row["attribution"] = None, None
+
+        weight = visit_weight(row)
+        if weight is None:
+            return
+        known = await self._store.session_attribution(row.get("device_id"),
+                                                      row.get("related_event"))
+        if known is not None:
+            row["pet_id"], row["attribution"] = known
+            return
+        match = await self.match_weight(weight, row.get("device_id"))
+        if match is not None:
+            row["pet_id"], row["attribution"] = match, ATTR_WEIGHT
+
+    async def match_weight(self, weight: float, device_id: int | None) -> int | None:
+        """The ONE pet whose reference weight is within tolerance, else None.
+
+        Candidates are the pets assigned to `device_id` plus pets assigned to
+        no device at all (unassigned is not the same as "never here"). A pet
+        with no reference weight is never a candidate.
+        """
+        hits = []
+        for pet in await self.all():
+            ref = reference_weight(pet)
+            if ref is None:
+                continue
+            try:
+                devices = json.loads(pet.get("device_ids_json") or "[]")
+            except (json.JSONDecodeError, TypeError):
+                devices = []
+            if devices and device_id not in devices:
+                continue
+            tolerance = to_float(pet.get("weight_tolerance"), None)
+            if tolerance is None or tolerance < 0:
+                tolerance = DEFAULT_WEIGHT_TOLERANCE_G
+            if abs(weight - ref) <= tolerance:
+                hits.append(pet["id"])
+        return hits[0] if len(hits) == 1 else None
+
+    async def learn_weight(self, pet_id: int, weight: float | None) -> None:
+        """Fold one certain visit's weight into the pet's reference (EWMA).
+
+        Only fed from `face` and `manual` attributions — learning from our own
+        weight guesses would let one wrong guess drag the reference toward the
+        other cat and make the next guess wrong too.
+        """
+        if weight is None or weight <= 0:
+            return
+        pet = await self.get(pet_id)
+        if pet is None:
+            return
+        ref = reference_weight(pet)
+        learned = weight if ref is None else ref + WEIGHT_EWMA_ALPHA * (weight - ref)
+        await self._store.upsert_pet({"learned_weight": round(learned, 1)}, pet_id=pet_id)
+
+    async def record(self, row: dict, ha_publisher: Any = None) -> int:
+        """Attribute, store, learn and republish one ingested event.
+
+        The one path both transports take (`http/handlers/stubs.py`,
+        `mqtt/bridge.py`), so the attribution rules cannot drift between them.
+        Returns the stored event id.
+        """
+        is_new = await self._store.get_event_by_uid(row.get("event_uid")) is None
+        await self.attribute(row)
+        event_id = await self._store.upsert_event(row)
+
+        touched: set[int] = set()
+        pet_id = row.get("pet_id")
+        if pet_id is not None:
+            touched.add(pet_id)
+            if row.get("attribution") == ATTR_FACE:
+                touched |= await self._store.promote_session_to_face(
+                    row.get("device_id"), row.get("related_event"), pet_id)
+            if is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL):
+                await self.learn_weight(pet_id, visit_weight(row))
+        await self.publish_pets(touched, ha_publisher)
+        return event_id
+
+    async def reassign(self, event_id: int, pet_id: int | None,
+                       ha_publisher: Any = None) -> dict | None:
+        """The user's correction from the Timeline: this visit was `pet_id`.
+
+        Returns the updated row, or None for an unknown event. The corrected
+        weight is learned, and every pet whose stats moved is republished.
+        """
+        result = await self._store.reassign_session(event_id, pet_id)
+        if result is None:
+            return None
+        row, touched = result
+        if pet_id is not None:
+            touched.add(pet_id)
+            await self.learn_weight(pet_id, visit_weight(row))
+        await self.publish_pets(touched, ha_publisher)
+        return row
+
+    async def publish_pets(self, pet_ids: set[int], ha_publisher: Any = None) -> None:
+        """Republish HA discovery + stats for each pet that still exists."""
+        if ha_publisher is None:
+            return
+        for pid in sorted(pet_ids):
+            pet = await self.get(pid)
+            if pet:
+                await ha_publisher.publish_pet_discovery(pet)
+                await ha_publisher.publish_pet_state(pet, self._store)
 
     async def pet_for_related_event(self, related_event: str) -> dict | None:
         """Best-effort pet lookup for a visit session — used by

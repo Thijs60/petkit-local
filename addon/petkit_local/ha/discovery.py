@@ -91,6 +91,9 @@ class EntityDef:
     step: float = 1
     payload_on: str = "ON"
     payload_off: str = "OFF"
+    #: Dot path, into the same state document, of a dict HA should show as
+    #: this entity's attributes (`json_attributes_topic`). Empty: none.
+    attributes_path: str = ""
 
     @property
     def unique_id_suffix(self) -> str:
@@ -194,6 +197,10 @@ def build_discovery_payload(
         payload["icon"] = entity.icon
     if entity.entity_category:
         payload["entity_category"] = entity.entity_category
+    if entity.attributes_path:
+        payload["json_attributes_topic"] = state_topic
+        payload["json_attributes_template"] = (
+            "{{ value_json." + entity.attributes_path + " | default({}) | tojson }}")
 
     cmd = command_topic or command_topic_for(device_id, entity)
 

@@ -224,6 +224,8 @@ async def start_background(services: Services, app_instance: web.Application) ->
         _spawn(app_instance, "ha-publisher", ha_publisher.start())
         _spawn(app_instance, "availability-watchdog",
                ha_publisher.availability_watchdog(config.offline_timeout))
+        # Visits Today has to fall back to 0 at local midnight on its own.
+        _spawn(app_instance, "pet-day-rollover", ha_publisher.pet_day_rollover())
 
     # A BLE accessory reports only when we tell its parent to open a
     # session. Reacting to the parent's own traffic is not enough — a

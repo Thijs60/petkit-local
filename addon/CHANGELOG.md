@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a freshly built image crashed at startup** with "Broker instance can't
+  be started: Broker._create_ssl_context() missing 1 required positional
+  argument: 'listener'". amqtt 0.12 turned that function from a staticmethod into
+  a method, and the hook widening the device TLS ciphers called it the 0.11 way.
+  It now works with both; the published 2.1.0 image predates amqtt 0.12 and was
+  unaffected.
+- **Visits the camera recognised nobody on are attributed by weight.** A weighed
+  toilet visit with no face match goes to the ONE pet whose reference weight is
+  within its tolerance (default ±300 g), and to nobody when that is ambiguous. A
+  face match always wins, including one that arrives on a later report of the
+  same visit. The reference starts from the weight set in the Pets tab and is
+  then learned (EWMA) from visits whose identity is certain — face matches and
+  manual corrections, never our own guesses.
+- **Correct who a visit was from the Timeline.** A "who was this?" picker on
+  every visit card reassigns the whole visit (or marks it as nobody). A
+  correction is final: neither a device retry, a late face match nor binding an
+  alias undoes it, and it teaches that pet's weight.
+- **How each visit was attributed is recorded** (`face` / `weight` / `manual`),
+  shown on the Timeline card and as the `attribution` attribute on each pet's
+  Last Visit sensor in Home Assistant.
+- **Pet sensors are published on every HA (re)connect and again just after
+  local midnight,** so Visits Today reads 0 from the start instead of `unknown`,
+  and resets at midnight instead of keeping yesterday's count until the first
+  visit of the day.
+
 ## 2.1.0 — 2026-08-12
 
 The YumShare Dual-Hopper (D4SH) camera feeder is now confirmed working, and most

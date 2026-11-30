@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,7 @@ from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
 from petkit_local.devices.state_parsers import apply_consumable_state
 from petkit_local.ha.commands import LOCAL_DEFAULTS
 from petkit_local.utils.jsonio import read_bytes
+from petkit_local.utils.timeutil import local_day_bounds
 
 if TYPE_CHECKING:
     from petkit_local.devices.ble import BLEDevice, BLERegistry
@@ -103,6 +105,12 @@ class HAPublisher:
         #: built before it and works fine headless — with no sidecar the Camera
         #: Stream URL sensor simply stays empty.
         self.go2rtc: Any | None = None
+        #: The pets and the store their stats come from, assigned by `main.py`
+        #: like `go2rtc`. With both set, every (re)connect republishes each pet,
+        #: so its sensors read "0 visits today" from the start instead of
+        #: `unknown` until that pet's next visit.
+        self.pet_registry: Any | None = None
+        self.event_store: EventStore | None = None
         self._host = config.get("ha_mqtt_host", "localhost")
         self._port = config.get("ha_mqtt_port", 1883)
         self._user = config.get("ha_mqtt_user", "")
@@ -204,6 +212,51 @@ class HAPublisher:
             for ble_dev in self._ble_registry.all():
                 await self.publish_ble_discovery(ble_dev)
                 await self.publish_ble_state(ble_dev)
+        await self.publish_all_pets()
+
+    async def publish_all_pets(self) -> None:
+        """Announce every pet and its current stats (see `pet_registry`).
+
+        Never raises: this runs inside the connect loop, where an exception
+        would read as a lost broker and force a reconnect — which would run
+        this again, forever. A pet that fails is skipped, the rest go out.
+        """
+        if self.pet_registry is None or self.event_store is None:
+            return
+        try:
+            pets = await self.pet_registry.all()
+        except Exception:
+            log.warning("Could not list pets to publish", exc_info=True)
+            return
+        for pet in pets:
+            try:
+                await self.publish_pet_discovery(pet)
+                await self.publish_pet_state(pet, self.event_store)
+            except Exception:
+                log.warning("Could not publish pet %s", pet.get("id"), exc_info=True)
+
+    async def pet_day_rollover(self, max_sleep: float = 900.0,
+                               clock: Callable[[], float] = time.time,
+                               sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -> None:
+        """Republish every pet when the LOCAL day changes. Runs forever.
+
+        A pet's stats are only recomputed when one of its events lands, so
+        without this Visits Today kept yesterday's count until the first visit
+        after midnight. The wait is capped at `max_sleep` and the day compared
+        by label rather than trusted to one long sleep: a host that suspends,
+        a clock that jumps or a DST change must not make it miss a midnight.
+
+        `clock`/`sleep` are injectable for tests.
+        """
+        day = local_day_bounds(now=clock())[2]
+        while True:
+            _, end, _ = local_day_bounds(now=clock())
+            # One second past midnight, so the stats are computed in the new day.
+            await sleep(min(max_sleep, max(1.0, end - clock() + 1.0)))
+            today = local_day_bounds(now=clock())[2]
+            if today != day:
+                day = today
+                await self.publish_all_pets()
 
     async def availability_watchdog(self, timeout: int, interval: float | None = None) -> None:
         """Periodically flip stale devices to offline in HA. Runs forever.
@@ -437,6 +490,9 @@ class HAPublisher:
                 "lastVisitWeight": stats.get("last_visit_weight"),
                 "lastVisitDuration": stats.get("last_visit_duration"),
                 "lastDeviceUsed": last_device_used,
+                # How the last visit was attributed, exposed as attributes on
+                # Last Visit: face / weight / manual.
+                "lastVisitAttributes": {"attribution": stats.get("last_visit_attribution")},
             }
         }
         topic = f"petkit-local/pet/{pet['id']}/state"

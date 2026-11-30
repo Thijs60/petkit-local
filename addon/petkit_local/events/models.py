@@ -40,6 +40,12 @@ class Base(DeclarativeBase):
         return {column.name: getattr(self, column.name) for column in self.__table__.columns}
 
 
+#: `events.attribution` values — how a row's `pet_id` was decided.
+ATTR_FACE = "face"
+ATTR_WEIGHT = "weight"
+ATTR_MANUAL = "manual"
+
+
 class Event(Base):
     """One report from a device.
 
@@ -94,6 +100,13 @@ class Event(Base):
     #: `ai/pets.py::PetRegistry.resolve_pet_ref` maps this to a real pet.
     pet_ref: Mapped[int | None] = mapped_column(Integer)
     pet_id: Mapped[int | None] = mapped_column(Integer)
+    #: HOW `pet_id` was decided: `face` (the device's NPU, or a bound alias),
+    #: `weight` (our fallback when nothing was recognised — see
+    #: `ai/pets.py::PetRegistry.attribute`), or `manual` (the user said so in
+    #: the Timeline). NULL with a NULL `pet_id` means unattributed. `manual`
+    #: is also the one value nothing automatic may overwrite, including a
+    #: `manual` with a NULL `pet_id`: "this was nobody" is a correction too.
+    attribution: Mapped[str | None] = mapped_column(Text)
     score: Mapped[float | None] = mapped_column(REAL)
     content_json: Mapped[str | None] = mapped_column(Text)
     state_json: Mapped[str | None] = mapped_column(Text)
@@ -220,6 +233,13 @@ class Pet(Base):
     `face_id`/`photo_path` are LEGACY, from when a pet had exactly one photo.
     `PetFace` replaced them; `EventStore.connect` migrates any surviving value
     across and nothing reads these two afterwards.
+
+    The three weight columns back the attribution fallback for a visit the
+    NPU recognised nobody on, all in GRAMS — the unit the scale reports
+    `pet_weight` in. `weight` is what the user configured, `learned_weight` an
+    EWMA over visits whose identity is certain (face or manual), and the
+    reference compared against is the learned one once it exists.
+    `weight_tolerance` NULL means `ai/pets.py::DEFAULT_WEIGHT_TOLERANCE_G`.
     """
 
     __tablename__ = "pets"
@@ -232,6 +252,8 @@ class Pet(Base):
     face_id: Mapped[str | None] = mapped_column(Text)
     photo_path: Mapped[str | None] = mapped_column(Text)
     weight: Mapped[float | None] = mapped_column(REAL)
+    weight_tolerance: Mapped[float | None] = mapped_column(REAL)
+    learned_weight: Mapped[float | None] = mapped_column(REAL)
     created_at: Mapped[float] = mapped_column(REAL, nullable=False)
 
 

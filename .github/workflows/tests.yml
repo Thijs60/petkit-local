@@ -15,6 +15,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # "Run workflow" in the Actions tab, for any branch — so a feature branch
+  # can be tested on Linux before anybody opens a pull request for it.
+  workflow_dispatch:
 
 # A new push supersedes an in-flight run for the same ref.
 concurrency:

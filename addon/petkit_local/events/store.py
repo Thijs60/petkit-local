@@ -33,7 +33,8 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from petkit_local.events import codes
-from petkit_local.events.models import Base, BlockedAttempt, Event, Media, Pet, PetFace
+from petkit_local.events.models import (ATTR_FACE, ATTR_MANUAL, ATTR_WEIGHT, Base, BlockedAttempt,
+                                        Event, Media, Pet, PetFace)
 from petkit_local.utils.timeutil import local_day_start
 
 log = logging.getLogger(__name__)
@@ -51,9 +52,10 @@ _NO_SYNC = {"synchronize_session": False}
 # Columns added after the first release — SQLite has no "ADD COLUMN IF NOT
 # EXISTS", so `_migrate` adds any that a pre-existing database is missing.
 _ADDED_COLUMNS = {
-    "events": {"parent_event": "TEXT", "pet_ref": "INTEGER"},
+    "events": {"parent_event": "TEXT", "pet_ref": "INTEGER", "attribution": "TEXT"},
     "media": {"stitch_state": "TEXT"},
-    "pets": {"device_pet_ids_json": "TEXT"},
+    "pets": {"device_pet_ids_json": "TEXT", "weight_tolerance": "REAL",
+             "learned_weight": "REAL"},
 }
 
 
@@ -83,6 +85,11 @@ MAX_FACES_PER_PET = 6
 def _accepted(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]:
     """The subset of `row` that names a writable column."""
     return {k: row[k] for k in columns if k in row}
+
+
+def _not_manual() -> Any:
+    """SQL: this event's attribution is not a user correction (NULL counts)."""
+    return Event.attribution.is_(None) | (Event.attribution != ATTR_MANUAL)
 
 
 def _created_at(row: dict[str, Any]) -> float:
@@ -826,12 +833,103 @@ class EventStore:
         with `pet_id=None` when they UNBIND one, which has to clear the same
         rows or history would stay attributed to a pet that no longer claims
         the id while new events resolve to nobody.
+
+        A `manual` row is left alone: the user's correction outranks any
+        identity, including one they bind later.
         """
         async with self._write() as session:
             result = await session.execute(
-                update(Event).where(Event.pet_ref == pet_ref).values(pet_id=pet_id),
+                update(Event)
+                .where(Event.pet_ref == pet_ref, _not_manual())
+                .values(pet_id=pet_id, attribution=ATTR_FACE if pet_id is not None else None),
                 execution_options=_NO_SYNC)
             return int(result.rowcount or 0)
+
+    # --- attribution (see ai/pets.py::PetRegistry.attribute) -----------------
+
+    async def get_event_by_uid(self, event_uid: str | None) -> dict[str, Any] | None:
+        """One event row by our dedup key, or None (also for a None key)."""
+        if not event_uid:
+            return None
+        async with self._read() as session:
+            obj = await session.scalar(select(Event).where(Event.event_uid == event_uid))
+            return obj.as_dict() if obj else None
+
+    async def session_attribution(self, device_id: int, related_event: str | None
+                                  ) -> tuple[int | None, str] | None:
+        """The certain identity of one visit session, if any row holds one.
+
+        `(pet_id, attribution)` from a `manual` row first — including a manual
+        "nobody" — and otherwise from a `face` row. A `weight` row is never an
+        answer: it is exactly the guess this is consulted to replace.
+        """
+        if not related_event:
+            return None
+        async with self._read() as session:
+            rows = await session.execute(
+                select(Event.pet_id, Event.attribution)
+                .where(Event.device_id == device_id, Event.related_event == related_event,
+                       Event.attribution.in_((ATTR_MANUAL, ATTR_FACE)))
+                .order_by(Event.ts.desc()))
+            found = list(rows)
+        for pet_id, attribution in found:
+            if attribution == ATTR_MANUAL:
+                return pet_id, attribution
+        for pet_id, attribution in found:
+            if pet_id is not None:
+                return pet_id, attribution
+        return None
+
+    async def promote_session_to_face(self, device_id: int, related_event: str | None,
+                                      pet_id: int) -> set[int]:
+        """A face match arrived: move the session's weight guesses onto it.
+
+        The recognition result can land on a different report than the one
+        carrying the weight, and after it. Face always wins, so any `weight`
+        row of the same session is re-attributed. Returns the pet ids those
+        rows held before, so their HA stats can be republished.
+        """
+        if not related_event:
+            return set()
+        where = (Event.device_id == device_id, Event.related_event == related_event,
+                 Event.attribution == ATTR_WEIGHT)
+        async with self._write() as session:
+            before = set(await session.scalars(select(Event.pet_id).where(*where)))
+            await session.execute(
+                update(Event).where(*where).values(pet_id=pet_id, attribution=ATTR_FACE),
+                execution_options=_NO_SYNC)
+        return {p for p in before if p is not None and p != pet_id}
+
+    async def reassign_session(self, event_id: int, pet_id: int | None
+                               ) -> tuple[dict[str, Any], set[int]] | None:
+        """The user says who this visit was (`pet_id=None`: nobody).
+
+        Applied to the named row and to every row of its session that carries
+        an attribution — the Timeline shows a session as one card, so
+        correcting the card has to correct all of it. Rows nobody ever
+        attributed (the `pet_in` half, a cleaning step) stay unattributed, so
+        a correction never changes what `pet_visit_stats` counts.
+
+        Returns `(the named row after the update, pet ids that lost rows)`, or
+        None for an unknown `event_id`.
+        """
+        async with self._write() as session:
+            target = await session.get(Event, event_id)
+            if target is None:
+                return None
+            if target.related_event:
+                where = [Event.device_id == target.device_id,
+                         Event.related_event == target.related_event,
+                         (Event.id == event_id) | Event.pet_id.is_not(None)
+                         | Event.attribution.is_not(None)]
+            else:
+                where = [Event.id == event_id]
+            before = set(await session.scalars(select(Event.pet_id).where(*where)))
+            await session.execute(
+                update(Event).where(*where).values(pet_id=pet_id, attribution=ATTR_MANUAL),
+                execution_options=_NO_SYNC)
+            row = target.as_dict() | {"pet_id": pet_id, "attribution": ATTR_MANUAL}
+        return row, {p for p in before if p is not None and p != pet_id}
 
     async def pets_claiming_ref(self, pet_ref: int) -> list[int]:
         """Ids of every pet whose alias list contains `pet_ref`.
@@ -855,7 +953,7 @@ class EventStore:
         """Aggregate stats backing one pet's virtual HA device.
 
         Returns `{last_visit_ts, visits_today, last_visit_weight,
-        last_visit_duration, last_device_id}`, every value None/0 for a pet
+        last_visit_duration, last_device_id, last_visit_attribution}`, every value None/0 for a pet
         that has never been recognised - the entities exist from the moment
         the pet does (see ha/publisher.py::publish_pet_state).
 
@@ -921,6 +1019,7 @@ class EventStore:
             "last_visit_weight": weight,
             "last_visit_duration": duration,
             "last_device_id": device_id,
+            "last_visit_attribution": latest.get("attribution") if latest else None,
         }
 
     async def pets_for_device(self, device_id: int) -> list[dict[str, Any]]:

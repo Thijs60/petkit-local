@@ -15,7 +15,8 @@ from petkit_local.ha.discovery import EntityDef
 
 PET_SENSORS = [
     EntityDef(component="sensor", key="last_visit", name="Last Visit",
-              value_path="state.lastVisit", device_class="timestamp", icon="mdi:cat"),
+              value_path="state.lastVisit", device_class="timestamp", icon="mdi:cat",
+              attributes_path="state.lastVisitAttributes"),
     EntityDef(component="sensor", key="visits_today", name="Visits Today",
               value_path="state.visitsToday", icon="mdi:counter"),
     EntityDef(component="sensor", key="last_visit_weight", name="Last Visit Weight",

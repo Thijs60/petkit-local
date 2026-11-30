@@ -19,7 +19,7 @@ from petkit_local.events import codes, decode, ingest
 from petkit_local.utils.coerce import to_int
 from petkit_local.utils.const import device_display_name
 from petkit_local.utils.timeutil import local_day_bounds, local_offset_hours
-from petkit_local.web.api._common import _pet_fields, _pets_by_id
+from petkit_local.web.api._common import _json_body, _pet_fields, _pets_by_id
 from petkit_local.web.api.media import _has_media, _session_media_urls
 
 
@@ -101,6 +101,8 @@ async def api_timeline(request: web.Request) -> web.Response:
             # when the closing report reached us, several seconds later.
             "display_ts": s.get("display_ts") or s.get("ts"),
             "pet_id": s.get("pet_id"), "event_type": s.get("event_type"),
+            # face / weight / manual — how sure the name above is.
+            "attribution": s.get("attribution"),
             **_pet_fields(pets, s.get("pet_id")),
             # A visit builds its own summary line (duration/weight); every
             # other card is titled by its event's label, now decoded from the
@@ -180,6 +182,7 @@ async def api_event_detail(request: web.Request) -> web.Response:
             # no id is the signal that the box is still matching against faces
             # cached from PetKit's cloud.
             "pet_ref": row.get("pet_ref"),
+            "attribution": row.get("attribution"),
             **_pet_fields(await _pets_by_id(request), row.get("pet_id")),
             "score": row.get("score"),
             "related_event": row.get("related_event"),
@@ -203,3 +206,39 @@ async def api_event_detail(request: web.Request) -> web.Response:
         "content": content,
         "state": state,
     })
+
+
+async def api_event_pet(request: web.Request) -> web.Response:
+    """Correct who a visit was: `POST /api/timeline/{id}/pet {"pet_id": n|null}`.
+
+    `null` means "nobody", and is kept as a correction too. Applies to the
+    whole session the event belongs to (one Timeline card), marks it
+    `manual` so neither a device retry nor a later face match undoes it,
+    feeds the visit's weight into the new pet's learned reference, and
+    republishes the HA stats of every pet that gained or lost the visit.
+
+    Answers `{"ok": true, "event": {id, pet_id, attribution}}`.
+    """
+    pet_registry = request.app.get("pet_registry")
+    if pet_registry is None:
+        return web.json_response({"error": "pet registry not available"}, status=400)
+    event_id = to_int(request.match_info.get("id"), None)
+    if event_id is None:
+        return web.json_response({"error": "invalid event id"}, status=400)
+    body = await _json_body(request)
+    if "pet_id" not in body:
+        return web.json_response({"error": "pet_id required (null for nobody)"}, status=400)
+    pet_id = None
+    if body["pet_id"] is not None:
+        pet_id = to_int(body["pet_id"], None)
+        if pet_id is None or await pet_registry.get(pet_id) is None:
+            return web.json_response({"error": "no such pet"}, status=404)
+
+    row = await pet_registry.reassign(event_id, pet_id, request.app.get("ha_publisher"))
+    if row is None:
+        return web.json_response({"error": "no such event"}, status=404)
+    hub = request.app.get("event_hub")
+    if hub is not None:
+        hub.publish("event", row.get("device_id"), f"visit reassigned (event {event_id})")
+    return web.json_response({"ok": True, "event": {
+        "id": row["id"], "pet_id": row["pet_id"], "attribution": row["attribution"]}})

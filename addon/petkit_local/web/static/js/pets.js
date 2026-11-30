@@ -218,8 +218,44 @@ function petCard(p, ds, recognisingIds) {
     <div class="pet-foot mut">
       ${faces.length} of ${MAX_FACES} mugshots${full ? ' · full' : ''}
     </div>
+    ${weightRow(p)}
   </div>`;
 }
+
+// The weight fallback: a visit the camera recognised nobody on goes to the ONE
+// pet whose reference weight is within its tolerance. Stored in grams, like
+// the scale; entered in kg because that is how anyone knows their cat's weight.
+const DEFAULT_TOLERANCE_G = 300; // ai/pets.py::DEFAULT_WEIGHT_TOLERANCE_G
+function weightRow(p) {
+  const kg = g => (g == null ? '' : (g / 1000).toFixed(2));
+  const learned =
+    p.learned_weight != null
+      ? `learned from visits: <b>${esc(kg(p.learned_weight))} kg</b>`
+      : 'nothing learned yet';
+  return `<div class="pet-weight">
+    <label>Weight <input type="number" step="0.01" min="0" inputmode="decimal"
+      data-change="pet-weight" data-id="${esc(p.id)}" data-field="weight"
+      value="${esc(kg(p.weight))}" placeholder="kg"> kg</label>
+    <label>± <input type="number" step="10" min="0" inputmode="numeric"
+      data-change="pet-weight" data-id="${esc(p.id)}" data-field="weight_tolerance"
+      value="${esc(p.weight_tolerance ?? '')}" placeholder="${DEFAULT_TOLERANCE_G}"> g</label>
+    <span class="mut">${learned}</span>
+  </div>`;
+}
+
+onChange('pet-weight', async el => {
+  const raw = el.value.trim();
+  let value = raw === '' ? null : Number(raw);
+  if (value != null && !(value > 0)) return toast('Enter a positive number, or leave it empty');
+  if (value != null && el.dataset.field === 'weight') value = Math.round(value * 1000);
+  const r = await api('pets/' + encodeURIComponent(el.dataset.id), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ [el.dataset.field]: value }),
+  });
+  toast(r.pet ? 'Saved' : 'Error: ' + (r.error || 'failed'));
+  loadPets();
+});
 
 // Identities the device reports that match no pet. Almost always ids a box
 // cached from PetKit's cloud before the takeover — we show them and let the
