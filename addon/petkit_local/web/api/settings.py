@@ -199,6 +199,17 @@ def _mask(value: str | None) -> str | None:
     return f"{value[:MASK_PREFIX]}… ({len(value)} chars)"
 
 
+async def api_device_signatures(request: web.Request) -> web.Response:
+    """How devices have signed their requests since start (http/device_auth.py).
+
+    `GET /api/device-signatures` answers `{"rows": [{endpoint, verdict, count,
+    first_ts, last_ts, max_skew_s, device_ids}]}` — the evidence for deciding
+    which device endpoints can safely require a valid signature.
+    """
+    ledger = request.app.get("signature_ledger")
+    return web.json_response({"rows": ledger.snapshot() if ledger is not None else []})
+
+
 async def api_blocked(request: web.Request) -> web.Response:
     """What the real cloud tried to do to a device, and did not get to do.
 

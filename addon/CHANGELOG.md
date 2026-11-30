@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Device signatures are checked (observe only).** Every device request's
+  `X-Device` signature is verified against the secret petkit-local issued, and
+  the result per endpoint (valid / invalid / unsigned / unknown device, with
+  clock skew) is logged once per new combination and shown at
+  `/api/device-signatures` in the panel. Nothing is refused yet: it is the
+  evidence for deciding which endpoints can safely require a signature.
 - **MQTT access control (`--mqtt-acl`).** A client without a device identity is
   accepted only from loopback (petkit-local's own bridge), and each device may
   subscribe, publish and receive only on topics carrying its own product key

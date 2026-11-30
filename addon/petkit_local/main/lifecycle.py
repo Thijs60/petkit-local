@@ -19,6 +19,7 @@ from aiohttp import web
 
 from petkit_local.events.ingest import _MODULE_TYPE_TO_CATEGORY, backfill_event_rows
 from petkit_local.http.bucket import create_bucket_app
+from petkit_local.http.device_auth import LEDGER_KEY
 from petkit_local.http.handlers.upload_file_info import wait_for_pending as wait_for_media_tasks
 from petkit_local.media.retention import RetentionSweeper
 from petkit_local.media.stitch import EpisodeStitcher
@@ -152,6 +153,8 @@ async def start_background(services: Services, app_instance: web.Application) ->
     # BEFORE `runner.setup()`, which freezes the Application and makes a new
     # key a DeprecationWarning today and an error under aiohttp 4.
     panel["go2rtc"] = go2rtc
+    # The device port's signature tally, so the panel can show it.
+    panel["signature_ledger"] = app_instance.get(LEDGER_KEY)
     # Login in front of the panel when configured (web/auth.py). Installed
     # here, before `runner.setup()` freezes the app, for the same reason as
     # the line above.
