@@ -182,6 +182,9 @@ def build_services(config: Config, args: argparse.Namespace) -> Services:
     event_store = EventStore(f"{config.data_dir}/petkit.db")
     retention_config = RetentionConfig.load(config.data_dir)
     pet_registry = PetRegistry(event_store, f"{config.data_dir}/faces")
+    if ha_publisher is not None:
+        ha_publisher.pet_registry = pet_registry
+        ha_publisher.event_store = event_store
 
     # The one config dict the device-facing handlers, the panel and the MQTT
     # bridge all read, so a live setting change reaches every one of them

@@ -194,20 +194,15 @@ async def handle_event_report(request: web.Request) -> web.Response:
 
     pet_registry = request.app.get("pet_registry")
     ha_publisher = request.app.get("ha_publisher")
-    # `pet_ref` is what the device claimed; `pet_id` is what we could prove.
-    # Resolving BEFORE the insert keeps the row consistent in one write, and
+    # `pet_ref` is what the device claimed; `pet_id` is what we could prove,
+    # by face or — for a weighed visit nobody was recognised on — by weight.
+    # Deciding BEFORE the insert keeps the row consistent in one write, and
     # leaving `pet_id` None for an unknown id is what stops a stale cloud
-    # identity from fabricating an HA pet device.
+    # identity from fabricating an HA pet device. Shared with mqtt/bridge.py.
     if pet_registry is not None:
-        row["pet_id"] = await pet_registry.resolve_pet_ref(row.get("pet_ref"))
-
-    await store.upsert_event(row)
-
-    if row.get("pet_id") is not None and pet_registry is not None and ha_publisher is not None:
-        pet = await pet_registry.get(row["pet_id"])
-        if pet:
-            await ha_publisher.publish_pet_discovery(pet)
-            await ha_publisher.publish_pet_state(pet, store)
+        await pet_registry.record(row, ha_publisher)
+    else:
+        await store.upsert_event(row)
 
     if apply_state_snapshot(device, state):
         registry.mark_dirty()

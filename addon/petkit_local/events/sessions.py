@@ -118,7 +118,7 @@ def _session_from_visit(anchor: dict, pet_in: dict | None, media: list[dict]) ->
     Shape (what web/panel.py and the API consume)::
 
         {kind, id, related_event, device_id, device_type, ts, display_ts,
-         pet_id, event_type, event_kind, duration_sec, weight, content,
+         pet_id, attribution, event_type, event_kind, duration_sec, weight, content,
          sub_events: [], media: [...]}
 
     `ts` stays the report's ARRIVAL time -- day bucketing, sort order and the
@@ -142,6 +142,7 @@ def _session_from_visit(anchor: dict, pet_in: dict | None, media: list[dict]) ->
         "ts": anchor.get("ts"),
         "display_ts": _started_at(anchor, pet_in) or anchor.get("ts"),
         "pet_id": anchor.get("pet_id"),
+        "attribution": anchor.get("attribution"),
         "event_type": anchor.get("event_type"),
         "event_kind": codes.KIND_TOILET,
         "duration_sec": duration,
@@ -272,6 +273,7 @@ def _attach(session: dict, e: dict, used_ids: set) -> None:
     used_ids.add(e["id"])
     if session.get("pet_id") is None and e.get("pet_id") is not None:
         session["pet_id"] = e["pet_id"]
+        session["attribution"] = e.get("attribution")
     session["sub_events"].append({
         "id": e["id"], "event_type": e.get("event_type"), "ts": e.get("ts"),
         "related_event": e.get("related_event"),
@@ -462,6 +464,7 @@ def _standalone_rows(events: list[dict], used_ids: set) -> list[dict]:
             # the only time it has. Emitted anyway so every card has one shape.
             "display_ts": e.get("ts"),
             "pet_id": e.get("pet_id"),
+            "attribution": e.get("attribution"),
             "event_type": e.get("event_type"),
             "event_kind": e.get("event_kind"),
             "duration_sec": None,

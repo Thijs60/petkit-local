@@ -50,6 +50,7 @@ petkit_local/
 │                  appkeys.py the app[...] contract · hub.py event ring/WS · static/ · templates/
 ├── patchers/      on-device patches: cacert · mqtt · cloud · camera · ssh
 ├── ai/pets.py     pet CRUD + the face photos the device's NPU matches against
+│                  + who a visit was: face, else weight, else a manual correction
 └── utils/         const · crypto · capture · jsonio · paths · coerce · dicts · timeutil
 ```
 

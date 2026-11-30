@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from petkit_local.events.normalize import (_as_dict, _extract_pet_ref, _parent_event_of,
                                            classify_event_kind)
+from petkit_local.events.models import ATTR_FACE
 
 if TYPE_CHECKING:
     from petkit_local.events.store import EventStore
@@ -72,10 +73,16 @@ async def backfill_event_rows(store: EventStore) -> int:
             if ref is not None and ref != row.get("pet_ref"):
                 updates["pet_ref"] = ref
 
+            # Before `attribution` existed the only way to a `pet_id` was a
+            # recognised (or alias-bound) face, so that is what those rows are.
+            if row.get("pet_id") is not None and not row.get("attribution"):
+                updates["attribution"] = ATTR_FACE
+
             if updates:
                 await store.update_event_fields(row["id"], **updates)
                 fixed += 1
 
     if fixed:
-        log.info("Backfilled %d event rows (event_kind/parent_event/related_event/pet_ref)", fixed)
+        log.info("Backfilled %d event rows "
+                 "(event_kind/parent_event/related_event/pet_ref/attribution)", fixed)
     return fixed

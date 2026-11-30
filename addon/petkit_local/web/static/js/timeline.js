@@ -1,4 +1,4 @@
-import { BASE, api, esc } from './core.js';
+import { BASE, api, esc, toast } from './core.js';
 import { onAction, onChange } from './delegate.js';
 import { mediaThumbs, observeLazyVideos, _has } from './media.js';
 
@@ -8,6 +8,9 @@ let TL_DATE = null,
   TL_DEVICE = '',
   TL_PET = '',
   TL_MULTIDEV = false;
+// The household's pets, refreshed with every load — the "who was this?"
+// picker on a visit card offers them.
+let TL_PETS = [];
 // Debug state lives at module scope on purpose. A card whose data changed is
 // rebuilt from markup (see `reconcile`), so anything held on its elements is
 // lost — but a global survives, and sessionCard() re-renders open panels
@@ -219,6 +222,7 @@ async function loadTimeline() {
   if (!TL_DATE) TL_DATE = todayLocal();
   const [ds, pd] = await Promise.all([api('devices'), api('pets').catch(() => ({}))]);
   const pets = pd.pets || [];
+  TL_PETS = pets;
   // Only worth repeating the device name per-card when there's more than one.
   TL_MULTIDEV = ds.length > 1;
   // A pet that has been deleted must not keep filtering the view to nothing.
@@ -461,6 +465,49 @@ function dbgBody(d) {
   </div>`;
 }
 
+// How sure the name on a card is. A face match is the normal case and goes
+// unmarked; a weight guess and a manual correction say so, because they are
+// the two a reader should know were not the camera's call.
+const ATTRIBUTION_TAG = {
+  weight: ['by weight', 'Nobody was recognised; this matched one pet’s reference weight'],
+  manual: ['set by you', 'Corrected by hand in the Timeline'],
+};
+function attributionTag(s) {
+  const t = ATTRIBUTION_TAG[s.attribution];
+  if (!t) return '';
+  // A manual "nobody" has no pet chip to qualify, so it says so itself.
+  const text = s.attribution === 'manual' && s.pet_id == null ? 'nobody (set by you)' : t[0];
+  return `<span class="tl-attr" title="${esc(t[1])}">${esc(text)}</span>`;
+}
+
+// "Who was this?" — corrects the whole visit, marks it manual (nothing
+// automatic overrides it after that) and teaches that pet's weight.
+function petPicker(s) {
+  if (!TL_PETS.length) return '';
+  const opts = [`<option value=""${s.pet_id == null ? ' selected' : ''}>Nobody</option>`]
+    .concat(
+      TL_PETS.map(
+        p =>
+          `<option value="${esc(p.id)}"${p.id === s.pet_id ? ' selected' : ''}>${esc(p.name)}</option>`,
+      ),
+    )
+    .join('');
+  return ` <select class="tl-petsel" data-change="tl-set-pet" data-id="${esc(s.id)}"
+    title="Who was this? Changing it corrects the whole visit">${opts}</select>`;
+}
+
+onChange('tl-set-pet', async el => {
+  el.disabled = true;
+  const r = await api('timeline/' + encodeURIComponent(el.dataset.id) + '/pet', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pet_id: el.value === '' ? null : Number(el.value) }),
+  });
+  el.disabled = false;
+  if (r.error) toast('Error: ' + r.error);
+  loadTimeline();
+});
+
 function sessionCard(s) {
   const tag = KIND_TAG[s.event_kind] || (s.event_kind || 'event').replace(/_/g, ' ');
   const cls = KIND_CLASS[s.event_kind] || '';
@@ -498,7 +545,9 @@ function sessionCard(s) {
   const pet = s.pet_name
     ? `<span class="tl-pet">${s.pet_photo_url ? `<img src="${BASE}${esc(s.pet_photo_url)}" alt="">` : ''}${esc(s.pet_name)}</span>`
     : '';
-  const head = `<span class="tl-kind ${cls}">${esc(tag)}</span>${pet}${title}`;
+  const head =
+    `<span class="tl-kind ${cls}">${esc(tag)}</span>${pet}${attributionTag(s)}${title}` +
+    (s.kind === 'visit' ? petPicker(s) : '');
   const subs = s.sub_events || [];
   const primary = subs.filter(e => !e.detail),
     detail = subs.filter(e => e.detail);

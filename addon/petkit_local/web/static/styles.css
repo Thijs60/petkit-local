@@ -871,6 +871,18 @@ a:hover {
   font-size: 12px;
   margin-top: 10px;
 }
+.pet-weight {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin-top: 8px;
+}
+.pet-weight input {
+  width: 72px;
+  margin: 0 3px;
+}
 /* Mugshots. A grid rather than a flex row so the add-tile lines up with
    the photos instead of trailing after them at a different height. */
 .tiles {
@@ -1339,6 +1351,20 @@ details.adv summary {
   margin-right: 7px;
   white-space: nowrap;
   vertical-align: 1px;
+}
+/* How a name was decided, when it was not the camera: a weight guess or a
+   correction. Deliberately quieter than the pet pill it qualifies. */
+.tl-attr {
+  font-size: 11px;
+  color: var(--mut);
+  margin-right: 7px;
+  white-space: nowrap;
+}
+.tl-petsel {
+  font-size: 11px;
+  padding: 1px 4px;
+  margin-left: 6px;
+  max-width: 130px;
 }
 .tl-pet:has(img) {
   padding-left: 2px;
