@@ -42,6 +42,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bucket-endpoint", default=None,
                         help="Media bucket base URL the device is told to use "
                              "(default: https://<api-url host>:<bucket-port>)")
+    parser.add_argument("--panel-auth-ha-url", default=None,
+                        help="Home Assistant URL (e.g. http://192.168.1.90:8123); when set, "
+                             "the web panel admits only HA administrators")
+    parser.add_argument("--rtsp-auth", action="store_true",
+                        help="Require a generated username/password on the camera RTSP stream")
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     parser.add_argument("--ha-addon", action="store_true", help="Self-configure from /data/options.json + Supervisor (HA add-on mode)")
     return parser
@@ -98,6 +103,10 @@ def build_config(args: argparse.Namespace) -> Config:
             config.bucket_port = args.bucket_port
         if args.bucket_endpoint is not None:
             config.bucket_endpoint = args.bucket_endpoint
+        if args.panel_auth_ha_url:
+            config.panel_auth_ha_url = args.panel_auth_ha_url
+        if args.rtsp_auth:
+            config.rtsp_auth = True
         if args.debug:
             config.log_level = "DEBUG"
 

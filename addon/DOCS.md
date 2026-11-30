@@ -78,6 +78,30 @@ Ingress and is authenticated by Home Assistant; port 8099 is the same
 application without that check, which is why it is unmapped by default. Map it
 only if you want to `curl` the JSON API while debugging.
 
+**Running outside Home Assistant (a plain container: TrueNAS, Docker)?** There
+is no Ingress there, so port 8099 answers anyone on the network unless you turn
+on the panel login:
+
+- `--panel-auth-ha-url http://<home-assistant>:8123` — the panel then admits
+  only **Home Assistant administrators**. "Log in with Home Assistant" sends you
+  to HA's own login page (2FA included) and back. Use the address your browser
+  reaches HA on; petkit-local must be able to reach it too. Sessions last 12
+  hours and end on a restart.
+- **If Home Assistant is down**, use the emergency key: the login page takes
+  the contents of the file `panel_emergency_key` in petkit-local's data folder.
+  It is generated on first start, never logged or displayed, and readable only
+  by whoever can read that folder — on a NAS, its administrators. Delete the
+  file and restart to replace it.
+- `--rtsp-auth` — the camera stream on 8554 then needs the username `petkit`
+  and a password generated into `rtsp_password` in the data folder. The
+  **Camera Stream URL** sensor and the panel show the full URL with both
+  included; put that into Home Assistant's Generic Camera. Everyone who can use
+  the camera in HA can see it there, which is the point: HA's own login guards
+  the stream from then on.
+
+Neither changes the device-facing ports below; a device cannot log in to Home
+Assistant.
+
 Web Bluetooth provisioning needs a secure context. This app deliberately does
 not manufacture one for you with a second, self-signed HTTPS port — that would
 publish the whole API to the LAN again. Provisioning needs Home Assistant served

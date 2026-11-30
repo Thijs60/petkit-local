@@ -415,6 +415,7 @@ async def handle_index(request: web.Request) -> web.Response:
     the old ones and defeats the content hash entirely.
     """
     response = aiohttp_jinja2.render_template("index.html", request,
-                                              {"asset_version": ASSET_VERSION})
+                                              {"asset_version": ASSET_VERSION,
+                                               "auth_enabled": "panel_auth" in request.app})
     response.headers["Cache-Control"] = "no-cache"
     return response

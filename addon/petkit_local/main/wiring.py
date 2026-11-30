@@ -8,6 +8,7 @@ publishes through the bridge) are visible next to each other.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -25,12 +26,13 @@ from petkit_local.http.redact import RedactionPolicy
 from petkit_local.http.server import create_app
 from petkit_local.main.lifecycle import BACKGROUND_TASKS
 from petkit_local.media.crypto import resolve_key_string
-from petkit_local.media.go2rtc import Go2rtc
+from petkit_local.media.go2rtc import RTSP_PASSWORD_FILE, Go2rtc
 from petkit_local.media.retention import RetentionConfig
 from petkit_local.mqtt.bridge import MQTTBridge
 from petkit_local.mqtt.upstream import (
     CREDENTIALS_FILENAME, UpstreamCredentials, UpstreamMQTT,
 )
+from petkit_local.utils.crypto import load_or_create_secret
 from petkit_local.web.hub import EventHub
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -194,8 +196,13 @@ def build_services(config: Config, args: argparse.Namespace) -> Services:
     # The camera sidecar. Constructed here so the panel and the HA publisher can
     # ask it for an RTSP URL; it starts nothing until `start_background` and
     # nothing at all unless a device is actually serving a stream.
+    # `--rtsp-auth`: the password is generated once and kept in the data
+    # folder, so the URL configured in Home Assistant survives restarts.
+    rtsp_password = load_or_create_secret(
+        os.path.join(config.data_dir, RTSP_PASSWORD_FILE), nbytes=18) if config.rtsp_auth else ""
     go2rtc = Go2rtc(registry, data_dir=config.data_dir,
-                    on_change=partial(_republish_camera_state, ha_publisher, registry))
+                    on_change=partial(_republish_camera_state, ha_publisher, registry),
+                    rtsp_password=rtsp_password)
     # `--no-ha` leaves the publisher as None, and that is a supported way to run
     # this — the local cloud and the panel work with no Home Assistant at all.
     if ha_publisher is not None:
