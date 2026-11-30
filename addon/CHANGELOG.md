@@ -7,8 +7,11 @@
   (kept across restarts); from then on an unsigned or forged request in its
   name gets the same answer without the signing secret or a K3's pairing
   secret, and a warning is logged. Devices that never sign are unaffected.
-  The boot endpoints `dev_signup` and `dev_only_iot_device_info_v2` are NOT
-  covered: the firmware calls them unsigned.
+  The same goes for the media AES key in `dev_oss_sts_info_new_v2` (always
+  signed on a T6), and a caller naming no known device no longer gets the
+  real key at all. The boot endpoints `dev_signup` and
+  `dev_only_iot_device_info_v2` are NOT covered: the firmware calls them
+  unsigned.
 - **`/` on the device port no longer lists devices.** It answers with a count;
   ids and serials were exactly what the unsigned boot endpoints ask for.
 - **Device signatures are checked (observe only).** Every device request's

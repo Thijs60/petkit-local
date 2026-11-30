@@ -135,6 +135,36 @@ async def test_once_a_device_signs_an_unsigned_ask_gets_no_secrets():
         await client.close()
 
 
+def _keys(sts):
+    return {c.get("primaryAesKeyStr") for c in sts["result"]["capability"]}
+
+
+async def test_the_media_key_goes_only_to_the_device_itself(tmp_path):
+    """Measured on a T6: dev_oss_sts_info_new_v2 is always validly signed. The
+    key decrypts every upload, so an unsigned ask in a signing device's name,
+    or one naming no device at all, does not get it."""
+    reg, d = _device()
+    app = create_app(reg, dict(CONFIG, data_dir=str(tmp_path),
+                               bucket_endpoint="https://192.168.1.228:9001"))
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        path = "/6/t5/dev_oss_sts_info_new_v2"
+        signed = await (await client.post(path, headers={"X-Device": x_device_header(d)})).json()
+        (real,) = _keys(signed)
+        assert real and real != "0" * 16
+
+        bare = await (await client.post(path, params={"id": d.petkit_id})).json()
+        assert _keys(bare) == {None}
+        assert bare["result"]["capability"], "the rest of the answer stays"
+
+        stranger = await (await client.post(path, headers={"X-Device": "type=T5"})).json()
+        assert real not in _keys(stranger)
+        assert real not in str(stranger)
+    finally:
+        await client.close()
+
+
 def test_strip_secrets_reaches_nested_credentials():
     payload = {"result": {"secret": "s", "id": 1,
                           "settings": {"k3Config": {"secret": "k3"}},
