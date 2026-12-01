@@ -36,6 +36,7 @@ from petkit_local.ha.entities.ble import get_ble_entities
 from petkit_local.ha.entities.pet import PET_SENSORS
 from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
 from petkit_local.ha.timeline import build_timeline
+from petkit_local.utils.coerce import to_int
 from petkit_local.events.sessions import group_sessions
 from petkit_local.devices.state_parsers import apply_consumable_state
 from petkit_local.ha.commands import LOCAL_DEFAULTS
@@ -475,11 +476,59 @@ class HAPublisher:
                 pets = {p["id"]: p for p in await self.pet_registry.all()}
             doc = build_timeline(sessions, pets, device.device_type, self._media_root,
                                  today=today)
+            # What a card needs to correct a visit: who it can pick from (the
+            # pets on this device, and those on none, as `match_weight` has
+            # it) and which device to send the correction for. A few dozen
+            # bytes, well inside the room MAX_ATTR_BYTES leaves under 16 KiB.
+            doc["attributes"]["pets"] = [
+                [p["id"], p["name"]] for p in pets.values()
+                if _pet_on_device(p, device.petkit_id)]
+            doc["attributes"]["device"] = device.petkit_id
         except Exception:
             log.warning("Could not build the Timeline for %s", device.petkit_id, exc_info=True)
             return
         await self._emit(f"petkit-local/{device.petkit_id}/{TIMELINE_TOPIC}",
                          json.dumps(doc), retain=True)
+
+    async def apply_pet_command(self, device_id: int, payload: str) -> bool:
+        """petkit-card's "who was this?": `{"event": id, "pets": [...]}`.
+
+        `pets` is `[]` (nobody), `[a]`, or `[a, b]` for a visit two cats made
+        together. Applied exactly like the panel's picker
+        (`PetRegistry.reassign`), which republishes the pets and this device's
+        Timeline. Anything malformed, a pet that does not exist, or an event
+        of another device is refused with a log line: the topic is open to
+        anything on HA's broker. Returns whether it was applied.
+        """
+        try:
+            body = json.loads(payload)
+        except (json.JSONDecodeError, TypeError):
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("pets"), list):
+            log.warning("Ignoring malformed pet correction for %s: %.120s", device_id, payload)
+            return False
+        event_id = to_int(body.get("event"), None)
+        pet_ids = [to_int(p, None) for p in body["pets"]]
+        if (event_id is None or len(pet_ids) > 2 or None in pet_ids
+                or len(set(pet_ids)) != len(pet_ids) or self.pet_registry is None
+                or self.event_store is None):
+            log.warning("Ignoring pet correction for %s: %.120s", device_id, payload)
+            return False
+        for pid in pet_ids:
+            if await self.pet_registry.get(pid) is None:
+                log.warning("Pet correction names unknown pet %s", pid)
+                return False
+        event = await self.event_store.get_event(event_id)
+        if event is None or event.get("device_id") != device_id:
+            log.warning("Pet correction for event %s, which is not device %s's",
+                        event_id, device_id)
+            return False
+        await self.pet_registry.reassign(
+            event_id, pet_ids[0] if pet_ids else None, self,
+            co_pet_id=pet_ids[1] if len(pet_ids) == 2 else None)
+        log.info("Visit %s on %s set to pets %s from Home Assistant",
+                 event_id, device_id, pet_ids)
+        return True
 
     def schedule_timeline(self, device_id: int | None,
                           delay: float = TIMELINE_DEBOUNCE_S) -> None:
@@ -687,3 +736,13 @@ class HAPublisher:
             "capabilities": {ct: (ct in enabled) for ct in Device.CAPABILITY_TYPES},
             "local": {**LOCAL_DEFAULTS, **(device.config.get("local") or {})},
         }
+
+
+def _pet_on_device(pet: dict, device_id: int) -> bool:
+    """A pet linked to `device_id`, or to no device at all (unassigned is not
+    the same as "never here")."""
+    try:
+        devices = json.loads(pet.get("device_ids_json") or "[]")
+    except (json.JSONDecodeError, TypeError):
+        devices = []
+    return not devices or device_id in devices

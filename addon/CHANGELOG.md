@@ -2,10 +2,21 @@
 
 ## Unreleased
 
+- **A visit can be both cats.** Two cats sometimes use the box together and
+  weigh in as one 8 kg visit. The Timeline's "who was this?" picker now offers
+  every pair ("Poppy & Iskender") besides each cat and Nobody. Such a visit
+  counts towards both cats' visits, and its weight is learned by neither and
+  shown as neither cat's last weight. Stored as `events.co_pet_id`, set only by
+  a manual correction.
+- **Correct who a visit was from Home Assistant.** petkit-card 1.3.0 turns the
+  cat's name on each visit into the same picker. It publishes the correction on
+  `petkit-local/{device_id}/cmd/timeline_pet`, checked against the device's own
+  visits and known pets, so any HA user can fix a name without the admin-only
+  panel. The Timeline sensor gains `pets` and `device` for it.
 - **petkit-card 1.2.0 plays each card's Highlight inline**, full width under
   the card's first line, muted and looping. One plays at a time (the first
   one mostly on screen), and only after the list has stopped scrolling for
-  half a second, so flicking past does not download every clip. A tap opens the
+  0.3 s, so flicking past does not download every clip. A tap opens the
   viewer on the Timelapse, with the full Playback as the only other tab. The
   Highlight is in the viewer only for a card that has nothing longer.
 - **The HA Timeline carries what the panel's does.** Each card now lists its

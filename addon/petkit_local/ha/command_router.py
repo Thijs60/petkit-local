@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterable, Iterable
 
 from petkit_local.devices.ble import ble_command_for
 from petkit_local.ha.commands import Refused, handle_ha_command
+from petkit_local.ha.timeline import PET_COMMAND
 from petkit_local.utils.coerce import to_int
 from petkit_local.utils.logtext import excerpt
 
@@ -214,6 +215,14 @@ class CommandRouter:
         if device_id is None:
             return
         suffix = parts[3]
+
+        if suffix == PET_COMMAND:
+            # Not a device command: petkit-card correcting who a visit was.
+            raw = message.payload
+            text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) \
+                else str(raw)
+            await self._publisher.apply_pet_command(device_id, text)
+            return
 
         device = self._registry.get(device_id)
         entity = self._entity_index.get(device_id, {}).get(suffix)

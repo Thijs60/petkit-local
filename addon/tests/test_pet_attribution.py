@@ -229,6 +229,76 @@ async def test_a_correction_teaches_the_pet_it_names(pet_registry, event_store):
         4600 + WEIGHT_EWMA_ALPHA * (4250 - 4600), 1)
 
 
+# --- two cats at once ----------------------------------------------------------
+
+async def test_a_visit_can_be_both_cats_and_counts_for_each(pet_registry, event_store):
+    """They sometimes go in together, and the scale reads them as one 8.5 kg cat."""
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=8500, ts=_now()))
+    anchor = (await event_store.all_events())[0]
+    pub = _publisher()
+
+    row = await pet_registry.reassign(anchor["id"], isk, pub, co_pet_id=pop)
+
+    assert (row["pet_id"], row["co_pet_id"], row["attribution"]) == (isk, pop, "manual")
+    for pid in (isk, pop):
+        assert (await event_store.pet_visit_stats(pid))["visits_today"] == 1
+        # Both weighed together: that is neither cat's weight to learn.
+        assert (await pet_registry.get(pid))["learned_weight"] is None
+    published = {t for t, _, _ in pub._client.published}
+    assert {f"petkit-local/pet/{isk}/state", f"petkit-local/pet/{pop}/state"} <= published
+
+
+async def test_a_shared_visit_is_not_either_cats_last_weight(pet_registry, event_store):
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("a:10", weight=4580, pet_ref=isk, related="a", ts=T0))
+    await pet_registry.record(_visit("b:10", weight=8500, related="b", ts=T0 + 600))
+    shared = {r["event_uid"]: r for r in await event_store.all_events()}["b:10"]
+    await pet_registry.reassign(shared["id"], isk, co_pet_id=pop)
+
+    stats = await event_store.pet_visit_stats(isk, now=T0 + 900)
+    assert stats["last_visit_ts"] == T0 + 600  # the shared visit IS her last visit
+    assert stats["last_visit_weight"] == 4580  # but her weight is from the solo one
+    assert (await event_store.pet_visit_stats(pop, now=T0 + 900))["last_visit_weight"] is None
+
+
+async def test_both_cats_survive_a_retry_and_reach_a_late_report(pet_registry, event_store):
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=8500))
+    anchor = (await event_store.all_events())[0]
+    await pet_registry.reassign(anchor["id"], isk, co_pet_id=pop)
+
+    await pet_registry.record(_visit("s:10", weight=8500))  # the device retries
+    await pet_registry.record(_visit("s:11", weight=8500))  # another weighed report
+    rows = {r["event_uid"]: r for r in await event_store.all_events()}
+    for uid in ("s:10", "s:11"):
+        assert (rows[uid]["pet_id"], rows[uid]["co_pet_id"]) == (isk, pop), uid
+
+
+async def test_correcting_back_to_one_cat_drops_the_other(pet_registry, event_store):
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=4600, ts=_now()))
+    anchor = (await event_store.all_events())[0]
+    await pet_registry.reassign(anchor["id"], isk, co_pet_id=pop)
+    pub = _publisher()
+
+    await pet_registry.reassign(anchor["id"], isk, pub)
+
+    row = await event_store.get_event(anchor["id"])
+    assert (row["pet_id"], row["co_pet_id"]) == (isk, None)
+    assert (await event_store.pet_visit_stats(pop))["visits_today"] == 0
+    # Poppy lost the visit, so her stats were republished.
+    assert f"petkit-local/pet/{pop}/state" in {t for t, _, _ in pub._client.published}
+
+
+async def test_nobody_has_no_second_cat(pet_registry, event_store):
+    _, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=4600))
+    anchor = (await event_store.all_events())[0]
+    row = await pet_registry.reassign(anchor["id"], None, co_pet_id=pop)
+    assert (row["pet_id"], row["co_pet_id"]) == (None, None)
+
+
 # --- storage ------------------------------------------------------------------
 
 async def test_existing_attributed_rows_are_backfilled_as_face(event_store):
@@ -332,7 +402,7 @@ async def test_the_timeline_endpoint_corrects_a_visit(pet_registry, event_store)
         r = await client.post(f"/api/timeline/{anchor['id']}/pet", json={"pet_id": isk})
         assert r.status == 200
         assert (await r.json())["event"] == {"id": anchor["id"], "pet_id": isk,
-                                             "attribution": "manual"}
+                                             "co_pet_id": None, "attribution": "manual"}
 
         assert (await client.post(f"/api/timeline/{anchor['id']}/pet",
                                   json={"pet_id": 999})).status == 404
@@ -343,6 +413,28 @@ async def test_the_timeline_endpoint_corrects_a_visit(pet_registry, event_store)
 
         detail = await (await client.get(f"/api/timeline/{anchor['id']}")).json()
         assert detail["event"]["attribution"] == "manual"
+    finally:
+        await client.close()
+
+
+async def test_the_timeline_endpoint_sets_both_cats(pet_registry, event_store):
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=8500, ts=_now()))
+    anchor = (await event_store.all_events())[0]
+    client = await _panel(pet_registry, event_store)
+    try:
+        r = await client.post(f"/api/timeline/{anchor['id']}/pet",
+                              json={"pet_id": isk, "co_pet_id": pop})
+        assert (await r.json())["event"]["co_pet_id"] == pop
+        assert (await client.post(f"/api/timeline/{anchor['id']}/pet",
+                                  json={"pet_id": isk, "co_pet_id": 999})).status == 404
+
+        # The card names both, and filtering on either cat finds it.
+        for pid in (isk, pop):
+            day = await (await client.get(f"/api/timeline?pet={pid}")).json()
+            [card] = day["sessions"]
+            assert (card["pet_id"], card["co_pet_id"]) == (isk, pop)
+            assert card["co_pet_name"] == "Poppy"
     finally:
         await client.close()
 

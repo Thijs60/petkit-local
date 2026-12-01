@@ -107,6 +107,12 @@ class Event(Base):
     #: is also the one value nothing automatic may overwrite, including a
     #: `manual` with a NULL `pet_id`: "this was nobody" is a correction too.
     attribution: Mapped[str | None] = mapped_column(Text)
+    #: The SECOND cat of a visit both of them made together, which happens —
+    #: two cats in the box at once weigh in as one 8 kg visit. Only a `manual`
+    #: correction sets it (nothing automatic can tell), only alongside a
+    #: `pet_id`, and the visit counts for both. Its weight is neither cat's, so
+    #: it is never learned from and never shown as either cat's last weight.
+    co_pet_id: Mapped[int | None] = mapped_column(Integer)
     score: Mapped[float | None] = mapped_column(REAL)
     content_json: Mapped[str | None] = mapped_column(Text)
     state_json: Mapped[str | None] = mapped_column(Text)

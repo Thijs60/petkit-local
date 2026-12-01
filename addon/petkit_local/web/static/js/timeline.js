@@ -482,14 +482,19 @@ function attributionTag(s) {
 
 // "Who was this?" — corrects the whole visit, marks it manual (nothing
 // automatic overrides it after that) and teaches that pet's weight.
+// Two cats sometimes use the box together; every pair is an option too
+// ("3+5"), so one picker covers both.
 function petPicker(s) {
   if (!TL_PETS.length) return '';
-  const opts = [`<option value=""${s.pet_id == null ? ' selected' : ''}>Nobody</option>`]
-    .concat(
-      TL_PETS.map(
-        p =>
-          `<option value="${esc(p.id)}"${p.id === s.pet_id ? ' selected' : ''}>${esc(p.name)}</option>`,
-      ),
+  const cur = s.pet_id == null ? '' : [s.pet_id, s.co_pet_id].filter(x => x != null).join('+');
+  const choices = [['', 'Nobody'], ...TL_PETS.map(p => [String(p.id), p.name])];
+  TL_PETS.forEach((a, i) =>
+    TL_PETS.slice(i + 1).forEach(b => choices.push([`${a.id}+${b.id}`, `${a.name} & ${b.name}`])),
+  );
+  const opts = choices
+    .map(
+      ([v, label]) =>
+        `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label)}</option>`,
     )
     .join('');
   return ` <select class="tl-petsel" data-change="tl-set-pet" data-id="${esc(s.id)}"
@@ -501,7 +506,10 @@ onChange('tl-set-pet', async el => {
   const r = await api('timeline/' + encodeURIComponent(el.dataset.id) + '/pet', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pet_id: el.value === '' ? null : Number(el.value) }),
+    body: JSON.stringify({
+      pet_id: el.value === '' ? null : Number(el.value.split('+')[0]),
+      co_pet_id: el.value.includes('+') ? Number(el.value.split('+')[1]) : null,
+    }),
   });
   el.disabled = false;
   if (r.error) toast('Error: ' + r.error);
@@ -543,7 +551,8 @@ function sessionCard(s) {
   // Who the device's NPU recognised. Absent when it recognised nobody, which
   // is normal for a passing glance — most "appeared" episodes have no match.
   const pet = s.pet_name
-    ? `<span class="tl-pet">${s.pet_photo_url ? `<img src="${BASE}${esc(s.pet_photo_url)}" alt="">` : ''}${esc(s.pet_name)}</span>`
+    ? `<span class="tl-pet">${s.pet_photo_url ? `<img src="${BASE}${esc(s.pet_photo_url)}" alt="">` : ''}${esc(s.pet_name)}</span>` +
+      (s.co_pet_name ? `<span class="tl-pet">${esc(s.co_pet_name)}</span>` : '')
     : '';
   const head =
     `<span class="tl-kind ${cls}">${esc(tag)}</span>${pet}${attributionTag(s)}${title}` +

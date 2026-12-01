@@ -32,6 +32,11 @@ from petkit_local.media.slots import has_media, session_media_slots
 #: Cards kept. Enough for a day or two of a two-cat household, small enough
 #: that a phone renders the card instantly.
 MAX_SESSIONS = 20
+
+#: The command suffix petkit-card publishes a "who was this?" correction on:
+#: `petkit-local/{device_id}/cmd/timeline_pet` (`HAPublisher.apply_pet_command`).
+#: Not an entity: nothing in HA needs to show it, and the card is its only user.
+PET_COMMAND = "timeline_pet"
 #: Below HA's 16 KiB attribute limit, with room for the JSON around the list.
 MAX_ATTR_BYTES = 12_000
 
@@ -161,6 +166,8 @@ def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
     kind = session.get("event_kind")
     pet_id = session.get("pet_id")
     pet = pets.get(pet_id) if pet_id is not None else None
+    co_id = session.get("co_pet_id")
+    co = pets.get(co_id) if pet and co_id is not None else None
     entry: dict[str, Any] = {
         "id": session.get("id"),
         "ts": session.get("display_ts") or session.get("ts"),
@@ -171,9 +178,14 @@ def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
         "tag": _tag(kind),
         "icon": KIND_ICON.get(kind or "", "mdi:information-outline"),
         "title": _title(session, device_type),
-        "pet": pet.get("name") if pet else None,
+        # Both names when two cats were in the box together.
+        "pet": " & ".join(p["name"] for p in (pet, co) if p) if pet else None,
         "by": session.get("attribution") if pet else None,
     }
+    # Who the card is on now, for the card's "who was this?" picker. Visits
+    # only, like the panel's picker; `[]` when nobody.
+    if kind == codes.KIND_TOILET:
+        entry["pids"] = [p["id"] for p in (pet, co) if p]
     media = media_entry(session.get("media") or [], media_root, now)
     if media:
         entry["m"] = media

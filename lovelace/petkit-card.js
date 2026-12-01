@@ -7,7 +7,8 @@
  *   - today's numbers (visits, average duration),
  *   - the Timeline (sensor.<prefix>_timeline, see ha/timeline.py) with filter
  *     chips, each card's Highlight playing inline once scrolling stops, its
- *     cleaning steps, and a viewer with the Timelapse and Playback recordings
+ *     cleaning steps, a "who was this?" picker on the cat's name (one cat,
+ *     both, or nobody), and a viewer with the Timelapse and Playback recordings
  *     and the waste-photo gallery,
  *   - a bottom bar with the main actions that hides while scrolling down,
  *     and a "More" sheet with every other action.
@@ -29,7 +30,7 @@
  *   more: [deodorize, level_litter, reset, pause, resume]
  */
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -60,7 +61,18 @@ const CHIPS = [
 
 // The data-* attributes a click acts on; anything else (an <img>'s data-path)
 // is passed over so the tap reaches the button around it.
-const CLICK_KEYS = ['filter', 'press', 'more', 'nav', 'media', 'tab', 'step', 'close'];
+const CLICK_KEYS = [
+  'filter',
+  'press',
+  'more',
+  'nav',
+  'media',
+  'tab',
+  'step',
+  'close',
+  'who',
+  'pick',
+];
 
 // The recordings the viewer offers, first one opened by default. Keys are the
 // sensor's (`ha/timeline.py::media_entry`). The ~4 s Highlight (`clip`) is not
@@ -74,7 +86,7 @@ const VIDEO_TABS = [
 const hasVideo = m => !!(m.clip || m.lapse || m.full || m.wait);
 
 // How long the list must sit still before a highlight starts playing.
-const AUTOPLAY_DELAY_MS = 500;
+const AUTOPLAY_DELAY_MS = 300;
 
 const BAD = ['', 'unknown', 'unavailable', 'none', 'None', 'normal', 'Normal', 'OK', 'ok'];
 
@@ -126,6 +138,10 @@ const CARD_CSS = `
   .head .kind-error ha-icon, .kind-error { color: var(--error-color, #db4437); }
   .tag { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--secondary-background-color);
     color: var(--secondary-text-color); }
+  .who { display: inline-flex; align-items: center; border: 0; background: none; padding: 0; font: inherit;
+    color: inherit; cursor: pointer; border-bottom: 1px dashed var(--divider-color); }
+  .who ha-icon { --mdc-icon-size: 16px; color: var(--secondary-text-color); }
+  .who.none { color: var(--secondary-text-color); }
   .sub { font-size: 13px; color: var(--secondary-text-color); margin-top: 2px; }
   .thumb { position: relative; width: 84px; height: 56px; border-radius: 8px; overflow: hidden; cursor: pointer;
     background: var(--secondary-background-color); border: 0; padding: 0; flex: none; }
@@ -170,6 +186,12 @@ const PORTAL_CSS = `
     color: var(--primary-text-color); }
   .sheet.open { transform: none; }
   .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--divider-color); margin: 4px auto 12px; }
+  .ptitle { font-weight: 600; font-size: 16px; margin: 0 8px 8px; }
+  .plist { display: flex; flex-direction: column; gap: 2px; }
+  .pick { display: flex; justify-content: space-between; align-items: center; border: 0; background: none;
+    font: inherit; font-size: 15px; color: var(--primary-text-color); padding: 12px; border-radius: 10px;
+    text-align: left; cursor: pointer; }
+  .pick.on { background: rgba(var(--rgb-primary-color, 3,169,244), .12); color: var(--primary-color); font-weight: 600; }
   .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .viewer { position: fixed; inset: 0; z-index: 8; background: rgba(0,0,0,.92); display: flex;
     flex-direction: column; }
@@ -310,7 +332,7 @@ class PetkitCard extends HTMLElement {
     this._portal = document.createElement('div');
     this._portal.attachShadow({ mode: 'open' });
     this._portal.shadowRoot.innerHTML = `<style>${PORTAL_CSS}</style>
-      <div class="bar"></div><div class="scrim"></div><div class="sheet"></div><div class="viewer-slot"></div>`;
+      <div class="bar"></div><div class="scrim"></div><div class="sheet more"></div><div class="sheet who"></div><div class="viewer-slot"></div>`;
     this._portal.shadowRoot.addEventListener('click', e => this._click(e));
     if (this.isConnected) document.body.appendChild(this._portal);
   }
@@ -341,6 +363,9 @@ class PetkitCard extends HTMLElement {
     const sessions = attrs.sessions || [];
     // Paths come without the device folder they all share (`dir`).
     this._dir = attrs.dir || '';
+    // Who a visit can be put on, and the device to send that for.
+    this._pets = attrs.pets || [];
+    this._device = attrs.device;
     this._refs = [];
     const today = attrs.today || {};
     const err = this._st(this._id('sensor', 'error'));
@@ -409,7 +434,14 @@ class PetkitCard extends HTMLElement {
 
   _row(s) {
     const by = s.by === 'weight' ? 'by weight' : s.by === 'manual' ? 'corrected' : '';
-    const pet = s.pet ? `<b>${esc(s.pet)}</b>${by ? `<span class="tag">${by}</span>` : ''}` : '';
+    const tag = s.pet && by ? `<span class="tag">${by}</span>` : '';
+    let pet = s.pet ? `<b>${esc(s.pet)}</b>` : '';
+    // On a visit the name is the "who was this?" picker, like the panel's.
+    if (s.pids && this._pets.length && this._device != null) {
+      const ref = this._refs.push(s) - 1;
+      pet = `<button class="who${s.pet ? '' : ' none'}" data-who="${ref}">${pet || 'Who was this?'}<ha-icon icon="mdi:menu-down"></ha-icon></button>`;
+    }
+    pet += tag;
     const steps = (s.steps || [])
       .map(
         st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
@@ -500,7 +532,7 @@ class PetkitCard extends HTMLElement {
     const settings = this._config.settings_path
       ? `<button class="act" data-nav="${esc(this._config.settings_path)}"><ha-icon icon="mdi:cog"></ha-icon>Settings</button>`
       : '';
-    root.querySelector('.sheet').innerHTML =
+    root.querySelector('.sheet.more').innerHTML =
       `<div class="grab"></div><div class="grid">${more}${settings}</div>`;
     this._place();
   }
@@ -517,9 +549,7 @@ class PetkitCard extends HTMLElement {
     if (!this._portal) return;
     const r = this.getBoundingClientRect();
     const wide = r.width > 0 && window.innerWidth > 700;
-    for (const sel of ['.bar', '.sheet']) {
-      const el = this._portal.shadowRoot.querySelector(sel);
-      if (!el) continue;
+    for (const el of this._portal.shadowRoot.querySelectorAll('.bar, .sheet')) {
       el.style.left = wide ? `${r.left}px` : '0';
       el.style.width = wide ? `${r.width}px` : '100%';
     }
@@ -573,13 +603,60 @@ class PetkitCard extends HTMLElement {
       this._viewer = null;
       this._portal.shadowRoot.querySelector('.viewer-slot').innerHTML = '';
       this._queueAutoplay();
+    } else if (d.who !== undefined) {
+      const s = this._refs[Number(d.who)];
+      if (s) this._openWho(s);
+    } else if (d.pick !== undefined) {
+      this._pick(Number(d.pick));
     }
   }
 
-  _sheet(open) {
+  /** Open `which` sheet (`more` or `who`), or close every sheet. */
+  _sheet(open, which = 'more') {
     const root = this._portal.shadowRoot;
-    root.querySelector('.sheet').classList.toggle('open', open);
+    for (const el of root.querySelectorAll('.sheet'))
+      el.classList.toggle('open', open && el.classList.contains(which));
     root.querySelector('.scrim').classList.toggle('open', open);
+  }
+
+  // --- who was this? -------------------------------------------------------
+  //
+  // The same correction as the panel's picker: one cat, two cats who were in
+  // the box together, or nobody. It goes to petkit-local over HA's own MQTT
+  // (`ha/publisher.py::apply_pet_command`), which republishes this sensor.
+
+  _openWho(s) {
+    const opts = this._pets.map(([id, name]) => [[id], name]);
+    this._pets.forEach(([a, an], i) =>
+      this._pets.slice(i + 1).forEach(([b, bn]) => opts.push([[a, b], `${an} & ${bn}`])),
+    );
+    opts.push([[], 'Nobody']);
+    const cur = s.pids || [];
+    const isCur = ids =>
+      s.by != null && ids.length === cur.length && ids.every(id => cur.includes(id));
+    this._who = { s, opts };
+    this._portal.shadowRoot.querySelector('.sheet.who').innerHTML =
+      `<div class="grab"></div><div class="ptitle">Who was this?</div><div class="plist">${opts
+        .map(
+          ([ids, label], i) =>
+            `<button class="pick${isCur(ids) ? ' on' : ''}" data-pick="${i}"><span>${esc(label)}</span>${isCur(ids) ? '<ha-icon icon="mdi:check"></ha-icon>' : ''}</button>`,
+        )
+        .join('')}</div>`;
+    this._sheet(true, 'who');
+  }
+
+  _pick(i) {
+    const { s, opts } = this._who || {};
+    if (!s || !opts[i]) return;
+    const [pets, label] = opts[i];
+    this._sheet(false);
+    this._hass
+      .callService('mqtt', 'publish', {
+        topic: `petkit-local/${this._device}/cmd/timeline_pet`,
+        payload: JSON.stringify({ event: s.id, pets }),
+      })
+      .then(() => this._toast(`Saved: ${label}`))
+      .catch(err => this._toast(`Could not save: ${err.message || err}`));
   }
 
   _press(entity, confirm) {

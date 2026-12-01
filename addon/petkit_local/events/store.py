@@ -52,7 +52,8 @@ _NO_SYNC = {"synchronize_session": False}
 # Columns added after the first release — SQLite has no "ADD COLUMN IF NOT
 # EXISTS", so `_migrate` adds any that a pre-existing database is missing.
 _ADDED_COLUMNS = {
-    "events": {"parent_event": "TEXT", "pet_ref": "INTEGER", "attribution": "TEXT"},
+    "events": {"parent_event": "TEXT", "pet_ref": "INTEGER", "attribution": "TEXT",
+               "co_pet_id": "INTEGER"},
     "media": {"stitch_state": "TEXT"},
     "pets": {"device_pet_ids_json": "TEXT", "weight_tolerance": "REAL",
              "learned_weight": "REAL"},
@@ -856,28 +857,29 @@ class EventStore:
             return obj.as_dict() if obj else None
 
     async def session_attribution(self, device_id: int, related_event: str | None
-                                  ) -> tuple[int | None, str] | None:
+                                  ) -> tuple[int | None, str, int | None] | None:
         """The certain identity of one visit session, if any row holds one.
 
-        `(pet_id, attribution)` from a `manual` row first — including a manual
-        "nobody" — and otherwise from a `face` row. A `weight` row is never an
-        answer: it is exactly the guess this is consulted to replace.
+        `(pet_id, attribution, co_pet_id)` from a `manual` row first —
+        including a manual "nobody" — and otherwise from a `face` row (whose
+        `co_pet_id` is always None). A `weight` row is never an answer: it is
+        exactly the guess this is consulted to replace.
         """
         if not related_event:
             return None
         async with self._read() as session:
             rows = await session.execute(
-                select(Event.pet_id, Event.attribution)
+                select(Event.pet_id, Event.attribution, Event.co_pet_id)
                 .where(Event.device_id == device_id, Event.related_event == related_event,
                        Event.attribution.in_((ATTR_MANUAL, ATTR_FACE)))
                 .order_by(Event.ts.desc()))
             found = list(rows)
-        for pet_id, attribution in found:
+        for pet_id, attribution, co_pet_id in found:
             if attribution == ATTR_MANUAL:
-                return pet_id, attribution
-        for pet_id, attribution in found:
+                return pet_id, attribution, co_pet_id
+        for pet_id, attribution, _ in found:
             if pet_id is not None:
-                return pet_id, attribution
+                return pet_id, attribution, None
         return None
 
     async def promote_session_to_face(self, device_id: int, related_event: str | None,
@@ -900,9 +902,11 @@ class EventStore:
                 execution_options=_NO_SYNC)
         return {p for p in before if p is not None and p != pet_id}
 
-    async def reassign_session(self, event_id: int, pet_id: int | None
+    async def reassign_session(self, event_id: int, pet_id: int | None,
+                               co_pet_id: int | None = None
                                ) -> tuple[dict[str, Any], set[int]] | None:
-        """The user says who this visit was (`pet_id=None`: nobody).
+        """The user says who this visit was (`pet_id=None`: nobody), and
+        `co_pet_id` the second cat when both were in the box together.
 
         Applied to the named row and to every row of its session that carries
         an attribution — the Timeline shows a session as one card, so
@@ -924,12 +928,15 @@ class EventStore:
                          | Event.attribution.is_not(None)]
             else:
                 where = [Event.id == event_id]
-            before = set(await session.scalars(select(Event.pet_id).where(*where)))
-            await session.execute(
-                update(Event).where(*where).values(pet_id=pet_id, attribution=ATTR_MANUAL),
-                execution_options=_NO_SYNC)
-            row = target.as_dict() | {"pet_id": pet_id, "attribution": ATTR_MANUAL}
-        return row, {p for p in before if p is not None and p != pet_id}
+            before: set[int | None] = set()
+            for p, co in await session.execute(
+                    select(Event.pet_id, Event.co_pet_id).where(*where)):
+                before |= {p, co}
+            values = {"pet_id": pet_id, "co_pet_id": co_pet_id, "attribution": ATTR_MANUAL}
+            await session.execute(update(Event).where(*where).values(**values),
+                                  execution_options=_NO_SYNC)
+            row = target.as_dict() | values
+        return row, {p for p in before if p is not None and p not in (pet_id, co_pet_id)}
 
     async def pets_claiming_ref(self, pet_ref: int) -> list[int]:
         """Ids of every pet whose alias list contains `pet_ref`.
@@ -964,7 +971,9 @@ class EventStore:
         """
         now = now if now is not None else time.time()
         day_start = local_day_start(now)
-        visit = (Event.pet_id == pet_id, Event.event_kind == codes.KIND_TOILET)
+        # A visit two cats made together counts for both of them.
+        visit = ((Event.pet_id == pet_id) | (Event.co_pet_id == pet_id),
+                 Event.event_kind == codes.KIND_TOILET)
 
         async with self._read() as session:
             latest_row = await session.scalar(
@@ -977,13 +986,21 @@ class EventStore:
             duration = None
             device_id = None
             last_visit_ts = None
+            # Two cats weigh in together, so a shared visit's weight is
+            # neither cat's: the last weight is the last visit made alone.
+            weighed = latest
+            if latest and latest.get("co_pet_id") is not None:
+                solo = await session.scalar(
+                    select(Event).where(*visit, Event.co_pet_id.is_(None))
+                    .order_by(Event.ts.desc()).limit(1))
+                weighed = solo.as_dict() if solo else None
             if latest:
                 device_id = latest.get("device_id")
                 last_visit_ts = latest.get("ts")
                 content = {}
-                if latest.get("content_json"):
+                if weighed and weighed.get("content_json"):
                     try:
-                        content = json.loads(latest["content_json"])
+                        content = json.loads(weighed["content_json"])
                     except (json.JSONDecodeError, TypeError):
                         content = {}
                 w = content.get("pet_weight", content.get("petWeight"))

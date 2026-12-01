@@ -13,7 +13,7 @@ from petkit_local.ha.categories import get_entities_for_device
 from petkit_local.ha.discovery import build_discovery_payload
 from petkit_local.ha.entities.events import TIMELINE_ENTITIES
 from petkit_local.ha.publisher import HAPublisher
-from petkit_local.ha.timeline import build_timeline, session_entry
+from petkit_local.ha.timeline import PET_COMMAND, build_timeline, session_entry
 from tests._fakes import FakeMqttClient
 
 T0 = 1_780_000_000.0
@@ -42,6 +42,19 @@ def test_a_visit_with_no_facts_still_says_what_it_was():
     e = session_entry(_visit_session(duration_sec=None, weight=None), {}, "t6", ROOT)
     assert e["title"] == "toilet visit"
     assert (e["pet"], e["by"]) == (None, None)
+
+
+def test_a_visit_both_cats_made_names_both():
+    pets = {7: {"id": 7, "name": "Poppy"}, 8: {"id": 8, "name": "Iskender"}}
+    e = session_entry(_visit_session(pet_id=7, co_pet_id=8, attribution="manual"),
+                      pets, "t6", ROOT)
+    assert (e["pet"], e["by"], e["pids"]) == ("Poppy & Iskender", "manual", [7, 8])
+
+
+def test_only_a_visit_carries_who_it_is_on():
+    assert session_entry(_visit_session(), {}, "t6", ROOT)["pids"] == []
+    seen = session_entry(_visit_session(kind="event", event_kind="pet"), {}, "t6", ROOT)
+    assert "pids" not in seen
 
 
 def test_a_deleted_pet_names_nobody():
@@ -255,3 +268,67 @@ async def test_a_broken_store_does_not_break_the_connect(pet_registry):
     pub.pet_registry, pub.event_store = pet_registry, Broken()
     await pub._publish_all_discovery()  # must not raise
     assert _timelines(pub) == []
+
+
+# --- correcting a visit from Home Assistant ---------------------------------
+
+class _Msg:
+    def __init__(self, topic, payload):
+        self.topic, self.payload = topic, payload.encode()
+
+
+async def _visit_in_store(pet_registry, event_store, device_id=DEV):
+    await pet_registry.record(_report("c:10", ts=T0, related="c") | {"device_id": device_id})
+    return (await event_store.all_events())[-1]["id"]
+
+
+async def test_the_card_names_who_it_can_pick_and_where_to_send_it(pet_registry, event_store):
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    pub = _publisher(reg)
+    pub.pet_registry, pub.event_store = pet_registry, event_store
+    here = await pet_registry.create("Poppy", device_ids=[DEV])
+    anywhere = await pet_registry.create("Iskender")
+    await pet_registry.create("Feeder cat", device_ids=[999])
+
+    await pub.publish_timeline(reg.get(DEV))
+
+    attrs = _timelines(pub)[-1]["attributes"]
+    assert attrs["device"] == DEV
+    assert sorted(attrs["pets"]) == sorted([[here["id"], "Poppy"], [anywhere["id"], "Iskender"]])
+
+
+async def test_a_card_can_set_both_cats_over_mqtt(pet_registry, event_store):
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    pub = _publisher(reg)
+    pub.pet_registry, pub.event_store = pet_registry, event_store
+    a = (await pet_registry.create("Poppy", device_ids=[DEV]))["id"]
+    b = (await pet_registry.create("Iskender", device_ids=[DEV]))["id"]
+    event_id = await _visit_in_store(pet_registry, event_store)
+
+    await pub._commands.handle_command(_Msg(
+        f"petkit-local/{DEV}/cmd/{PET_COMMAND}", json.dumps({"event": event_id, "pets": [a, b]})))
+
+    row = await event_store.get_event(event_id)
+    assert (row["pet_id"], row["co_pet_id"], row["attribution"]) == (a, b, "manual")
+
+
+async def test_a_bad_correction_changes_nothing(pet_registry, event_store):
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    pub = _publisher(reg)
+    pub.pet_registry, pub.event_store = pet_registry, event_store
+    a = (await pet_registry.create("Poppy", device_ids=[DEV]))["id"]
+    event_id = await _visit_in_store(pet_registry, event_store)
+    before = await event_store.get_event(event_id)
+
+    for payload in ("nope", json.dumps({"event": event_id}),
+                    json.dumps({"event": event_id, "pets": [a, a]}),
+                    json.dumps({"event": event_id, "pets": [a, 999]}),
+                    json.dumps({"event": event_id, "pets": [1, 2, 3]})):
+        assert await pub.apply_pet_command(DEV, payload) is False, payload
+    # Another device's topic cannot touch this device's visits.
+    assert await pub.apply_pet_command(DEV + 1, json.dumps({"event": event_id,
+                                                            "pets": [a]})) is False
+    assert await event_store.get_event(event_id) == before

@@ -427,7 +427,10 @@ class PetRegistry:
         existing = await self._store.get_event_by_uid(row.get("event_uid"))
         if existing and existing.get("attribution") == ATTR_MANUAL:
             row["pet_id"], row["attribution"] = existing.get("pet_id"), ATTR_MANUAL
+            row["co_pet_id"] = existing.get("co_pet_id")
             return
+        # Only a manual correction names a second cat; nothing below does.
+        row["co_pet_id"] = None
 
         pet_id = await self.resolve_pet_ref(row.get("pet_ref"))
         if pet_id is not None:
@@ -441,7 +444,7 @@ class PetRegistry:
         known = await self._store.session_attribution(row.get("device_id"),
                                                       row.get("related_event"))
         if known is not None:
-            row["pet_id"], row["attribution"] = known
+            row["pet_id"], row["attribution"], row["co_pet_id"] = known
             return
         match = await self.match_weight(weight, row.get("device_id"))
         if match is not None:
@@ -506,24 +509,35 @@ class PetRegistry:
             if row.get("attribution") == ATTR_FACE:
                 touched |= await self._store.promote_session_to_face(
                     row.get("device_id"), row.get("related_event"), pet_id)
-            if is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL):
+            co_pet_id = row.get("co_pet_id")
+            if co_pet_id is not None:
+                touched.add(co_pet_id)
+            # Two cats at once weigh as one; that is neither cat's weight.
+            elif is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL):
                 await self.learn_weight(pet_id, visit_weight(row))
         await self.publish_pets(touched, ha_publisher)
         _schedule_timeline(ha_publisher, row.get("device_id"))
         return event_id
 
     async def reassign(self, event_id: int, pet_id: int | None,
-                       ha_publisher: Any = None) -> dict | None:
-        """The user's correction from the Timeline: this visit was `pet_id`.
+                       ha_publisher: Any = None,
+                       co_pet_id: int | None = None) -> dict | None:
+        """The user's correction from the Timeline: this visit was `pet_id`,
+        or `pet_id` and `co_pet_id` together.
 
-        Returns the updated row, or None for an unknown event. The corrected
-        weight is learned, and every pet whose stats moved is republished.
+        Returns the updated row, or None for an unknown event. A one-cat
+        correction's weight is learned (a shared visit's is neither cat's), and
+        every pet whose stats moved is republished.
         """
-        result = await self._store.reassign_session(event_id, pet_id)
+        if pet_id is None or co_pet_id == pet_id:
+            co_pet_id = None
+        result = await self._store.reassign_session(event_id, pet_id, co_pet_id)
         if result is None:
             return None
         row, touched = result
-        if pet_id is not None:
+        if co_pet_id is not None:
+            touched |= {pet_id, co_pet_id}
+        elif pet_id is not None:
             touched.add(pet_id)
             await self.learn_weight(pet_id, visit_weight(row))
         await self.publish_pets(touched, ha_publisher)

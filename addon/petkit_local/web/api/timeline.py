@@ -60,7 +60,7 @@ async def api_timeline(request: web.Request) -> web.Response:
     # property of the grouped session (it can fill down from a detail event), so
     # this cannot move into the SQL query.
     if pet_id is not None:
-        sessions = [s for s in sessions if s.get("pet_id") == pet_id]
+        sessions = [s for s in sessions if pet_id in (s.get("pet_id"), s.get("co_pet_id"))]
     counts = ingest.filter_counts(sessions)
     filtered = [s for s in sessions if ingest.matches_filter(s, filt)]
 
@@ -104,6 +104,9 @@ async def api_timeline(request: web.Request) -> web.Response:
             # face / weight / manual — how sure the name above is.
             "attribution": s.get("attribution"),
             **_pet_fields(pets, s.get("pet_id")),
+            # The second cat of a visit both made together (set by hand only).
+            "co_pet_id": s.get("co_pet_id"),
+            "co_pet_name": _pet_fields(pets, s.get("co_pet_id"))["pet_name"],
             # A visit builds its own summary line (duration/weight); every
             # other card is titled by its event's label, now decoded from the
             # content too, so a lone cleaning reads "Manual cleaning completed"
@@ -209,7 +212,8 @@ async def api_event_detail(request: web.Request) -> web.Response:
 
 
 async def api_event_pet(request: web.Request) -> web.Response:
-    """Correct who a visit was: `POST /api/timeline/{id}/pet {"pet_id": n|null}`.
+    """Correct who a visit was: `POST /api/timeline/{id}/pet {"pet_id": n|null}`,
+    plus `"co_pet_id": n` when two cats were in the box together.
 
     `null` means "nobody", and is kept as a correction too. Applies to the
     whole session the event belongs to (one Timeline card), marks it
@@ -233,12 +237,19 @@ async def api_event_pet(request: web.Request) -> web.Response:
         pet_id = to_int(body["pet_id"], None)
         if pet_id is None or await pet_registry.get(pet_id) is None:
             return web.json_response({"error": "no such pet"}, status=404)
+    co_pet_id = None
+    if body.get("co_pet_id") is not None and pet_id is not None:
+        co_pet_id = to_int(body["co_pet_id"], None)
+        if co_pet_id is None or await pet_registry.get(co_pet_id) is None:
+            return web.json_response({"error": "no such pet"}, status=404)
 
-    row = await pet_registry.reassign(event_id, pet_id, request.app.get("ha_publisher"))
+    row = await pet_registry.reassign(event_id, pet_id, request.app.get("ha_publisher"),
+                                      co_pet_id=co_pet_id)
     if row is None:
         return web.json_response({"error": "no such event"}, status=404)
     hub = request.app.get("event_hub")
     if hub is not None:
         hub.publish("event", row.get("device_id"), f"visit reassigned (event {event_id})")
     return web.json_response({"ok": True, "event": {
-        "id": row["id"], "pet_id": row["pet_id"], "attribution": row["attribution"]}})
+        "id": row["id"], "pet_id": row["pet_id"], "co_pet_id": row.get("co_pet_id"),
+        "attribution": row["attribution"]}})
