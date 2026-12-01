@@ -61,8 +61,8 @@ LITTER_T6_BUTTONS = [
 
 #: Purobot Ultra camera pan (`ha/ptz.py`). Not sent as a device command: each
 #: press runs a small helper on the box that asks `ctrl` to move the camera
-#: exactly as the PetKit app's live view does. Left/right is a guess until
-#: tried on hardware; if it is backwards the fix is in `ha/ptz.py`, not here.
+#: exactly as the PetKit app's live view does. Left and right are as seen in
+#: the camera's own stream (confirmed on a T6); the signs live in `ha/ptz.py`.
 LITTER_T6_PTZ_BUTTONS = [
     EntityDef(component="button", key="camera_pan_left", name="Pan Camera Left",
               icon="mdi:arrow-left-bold"),

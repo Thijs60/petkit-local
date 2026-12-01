@@ -11,8 +11,8 @@
   helper (`web/static/bin/pkptz.c`) sends that same message: a press is one
   `run_cmd` that fetches it into `/tmp` from `GET /tools/pkptz-mipsel` on the
   device API's host when this boot has not yet, then runs it. `ctrl` keeps its
-  own limits and refuses while the motor is busy or privacy is on. Which way
-  is "left" is a guess until tried. A Camera Pan Zone sensor shows the box's
+  own limits and refuses while the motor is busy or privacy is on. Left is
+  `-1`, confirmed on a T6. A Camera Pan Zone sensor shows the box's
   own `cameraPosition` (0/1/2, a third of the travel each).
 - **Privacy Mode switch on the Purobot Ultra.** The app's Privacy mode, which
   turns the camera inward: the firmware's user home mode, written as

@@ -92,6 +92,14 @@ async def test_the_router_delivers_both_privacy_writes_in_order():
 
 # --- panning --------------------------------------------------------------------
 
+def test_left_is_minus_one():
+    """Confirmed on a T6 by watching its stream: the first guess had it backwards."""
+    assert PTZ_BUTTONS["camera_pan_left"] == (1, -1)
+    assert PTZ_BUTTONS["camera_pan_right"] == (1, 1)
+    assert PTZ_BUTTONS["camera_nudge_left"] == (0, -1)
+    assert PTZ_BUTTONS["camera_nudge_right"] == (0, 1)
+
+
 def test_a_pan_never_runs_a_partial_download():
     cmd = ptz_shell_command("http://h:80/tools/pkptz-mipsel", 1, -1)
     assert cmd.startswith(f"[ -x {DEVICE_PATH} ] ||")
@@ -137,7 +145,7 @@ async def test_the_panel_pans_and_sends_both_privacy_writes():
     try:
         r = await client.post(f"/api/devices/{DEV}/command", json={"action": "camera_pan_right"})
         assert r.status == 200, await r.text()
-        assert "/tmp/pkptz 1 -1" in json.dumps(sink.user_get)
+        assert "/tmp/pkptz 1 1" in json.dumps(sink.user_get)
 
         r = await client.post(f"/api/devices/{DEV}/command",
                               json={"entity": "privacy_mode", "value": "ON"})

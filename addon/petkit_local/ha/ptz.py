@@ -14,8 +14,9 @@ helper (`pkptz-mipsel`) sends that same message. A button press is one
 the motor is busy, the camera is off, or privacy (home) mode is on, and the
 motor stops at its ends (0-2500 steps, 0-180 degrees).
 
-**Unverified on hardware:** which of `±1` is left. The button names are a
-guess; if they turn the wrong way, swap the signs here, never the keys.
+Direction confirmed on a T6 (2026-12-01): `-1` turns the camera left, `+1`
+right, as seen in its own stream. The first guess was the other way round;
+fixing it meant swapping the signs here, never the keys.
 """
 from __future__ import annotations
 
@@ -31,10 +32,10 @@ log = logging.getLogger(__name__)
 #: Button key -> (type, dir). type 0 = 70 motor steps (~5 degrees), 1 = 500
 #: steps (~36 degrees), 2 = turn the camera around (180 degrees).
 PTZ_BUTTONS: dict[str, tuple[int, int]] = {
-    "camera_pan_left": (1, 1),
-    "camera_pan_right": (1, -1),
-    "camera_nudge_left": (0, 1),
-    "camera_nudge_right": (0, -1),
+    "camera_pan_left": (1, -1),
+    "camera_pan_right": (1, 1),
+    "camera_nudge_left": (0, -1),
+    "camera_nudge_right": (0, 1),
     "camera_turn_around": (2, 1),
 }
 
