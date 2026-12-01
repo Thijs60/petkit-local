@@ -21,7 +21,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from petkit_local.events import decode
+from petkit_local.events import codes, decode
+from petkit_local.events.sessions import filter_buckets, filter_counts
 
 #: Cards kept. Enough for a day or two of a two-cat household, small enough
 #: that a phone renders the card instantly.
@@ -126,8 +127,12 @@ def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
     pet = pets.get(pet_id) if pet_id is not None else None
     media = session.get("media") or []
     return {
+        "id": session.get("id"),
         "ts": session.get("display_ts") or session.get("ts"),
         "kind": kind,
+        # The chips this card counts under (`events/sessions.py`), so a card
+        # can filter like the panel without knowing the rules.
+        "filters": filter_buckets(session),
         "tag": _tag(kind),
         "icon": KIND_ICON.get(kind or "", "mdi:information-outline"),
         "title": _title(session, device_type),
@@ -138,22 +143,43 @@ def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
     }
 
 
+def today_summary(sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    """The app's "Today's" numbers from today's grouped sessions.
+
+    `counts` are the panel's chip counts; `visits` and `avg_duration`
+    (seconds, None without a timed visit) are the app's "N time Toileting"
+    and "AVG Duration".
+    """
+    visits = [s for s in sessions if s.get("event_kind") == codes.KIND_TOILET]
+    timed = [s["duration_sec"] for s in visits if s.get("duration_sec") is not None]
+    return {
+        "counts": filter_counts(sessions),
+        "visits": len(visits),
+        "avg_duration": round(sum(timed) / len(timed)) if timed else None,
+    }
+
+
 def build_timeline(sessions: list[dict[str, Any]], pets: dict[int, dict[str, Any]],
                    device_type: str | None, media_root: str,
+                   today: list[dict[str, Any]] | None = None,
                    max_sessions: int = MAX_SESSIONS,
                    max_bytes: int = MAX_ATTR_BYTES) -> dict[str, Any]:
     """The sensor's state document from grouped sessions (newest first).
 
-    Answers `{"latest": iso | None, "attributes": {"sessions": [...]}}`.
-    `latest` is the state of a timestamp sensor, so it is ISO with a zone.
+    Answers `{"latest": iso | None, "attributes": {"sessions": [...],
+    "today": {...}}}`; `today` (see `today_summary`) is built from `today`, the
+    grouped sessions of the current local day, which may be more than the
+    newest cards. `latest` is the state of a timestamp sensor, so it is ISO
+    with a zone.
     """
+    summary = today_summary(today or [])
     entries = [session_entry(s, pets, device_type, media_root)
                for s in sessions[:max_sessions]]
     # Drop the oldest cards until the attributes fit. Measured as HA will
     # store them, so a long pet name cannot push the list over the limit.
-    while entries and len(json.dumps({"sessions": entries})) > max_bytes:
+    while entries and len(json.dumps({"sessions": entries, "today": summary})) > max_bytes:
         entries.pop()
     latest = None
     if entries and entries[0].get("ts"):
         latest = datetime.fromtimestamp(entries[0]["ts"], tz=timezone.utc).isoformat()
-    return {"latest": latest, "attributes": {"sessions": entries}}
+    return {"latest": latest, "attributes": {"sessions": entries, "today": summary}}

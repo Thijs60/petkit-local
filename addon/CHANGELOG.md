@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`petkit-card`, a PetKit-app-style device card for Home Assistant**
+  (`lovelace/petkit-card.js`, no build step, no dependencies). Live camera,
+  status banners, today's visit count and average duration, the Timeline with
+  filter chips and inline photos and playable clips, and a bottom action bar
+  (hides while scrolling down; "More" opens a sheet with every other action,
+  presses that move the drum need a second tap). Media is opened on a signed URL
+  HA hands the viewer (`media_source/resolve_media`), so any signed-in HA user
+  sees it. The Timeline sensor gains `today` (counts, visits, average duration)
+  and a `filters` list per card, and is republished at local midnight.
 - **A Timeline sensor for Home Assistant.** Every litter box, feeder and
   fountain gets `sensor.…_timeline`: its state is when the newest Timeline card
   happened, and its `sessions` attribute holds the newest 20 cards, built from

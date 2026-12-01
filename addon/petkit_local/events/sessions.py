@@ -566,6 +566,11 @@ def _filter_buckets(session: dict) -> set[str]:
     return buckets
 
 
+def filter_buckets(session: dict) -> list[str]:
+    """The chips a session belongs to, sorted — for a client that filters itself."""
+    return sorted(_filter_buckets(session))
+
+
 def filter_counts(sessions: list[dict]) -> dict:
     """Chip badge numbers, one key per chip the panel offers.
 

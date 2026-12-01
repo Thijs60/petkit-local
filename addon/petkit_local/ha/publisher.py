@@ -250,7 +250,7 @@ class HAPublisher:
     async def pet_day_rollover(self, max_sleep: float = 900.0,
                                clock: Callable[[], float] = time.time,
                                sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -> None:
-        """Republish every pet when the LOCAL day changes. Runs forever.
+        """Republish every pet and Timeline when the LOCAL day changes. Runs forever.
 
         A pet's stats are only recomputed when one of its events lands, so
         without this Visits Today kept yesterday's count until the first visit
@@ -269,6 +269,9 @@ class HAPublisher:
             if today != day:
                 day = today
                 await self.publish_all_pets()
+                # Today's counts on every Timeline start again at zero.
+                for device in self._registry.all():
+                    await self.publish_timeline(device)
 
     async def availability_watchdog(self, timeout: int, interval: float | None = None) -> None:
         """Periodically flip stale devices to offline in HA. Runs forever.
@@ -462,10 +465,16 @@ class HAPublisher:
             # dropped rather than shown half-built.
             if len(rows) >= TIMELINE_ROWS and sessions:
                 sessions.pop()
+            # Today's numbers come from the whole local day, which a busy day
+            # can stretch past the newest cards.
+            start, end, _ = local_day_bounds()
+            today = group_sessions(await self.event_store.query_timeline(
+                device_id=device.petkit_id, start_ts=start, end_ts=end, limit=2000))
             pets: dict[int, dict] = {}
             if self.pet_registry is not None:
                 pets = {p["id"]: p for p in await self.pet_registry.all()}
-            doc = build_timeline(sessions, pets, device.device_type, self._media_root)
+            doc = build_timeline(sessions, pets, device.device_type, self._media_root,
+                                 today=today)
         except Exception:
             log.warning("Could not build the Timeline for %s", device.petkit_id, exc_info=True)
             return

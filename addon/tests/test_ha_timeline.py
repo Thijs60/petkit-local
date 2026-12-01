@@ -86,8 +86,30 @@ def test_the_attributes_stay_under_the_recorder_limit():
 
 
 def test_an_empty_timeline_reads_unknown():
-    assert build_timeline([], {}, "t6", ROOT) == {"latest": None,
-                                                  "attributes": {"sessions": []}}
+    doc = build_timeline([], {}, "t6", ROOT)
+    assert doc["latest"] is None
+    assert doc["attributes"]["sessions"] == []
+    assert doc["attributes"]["today"]["counts"]["all"] == 0
+
+
+def test_each_card_says_which_chips_it_counts_under():
+    visit = session_entry(_visit_session(), {}, "t6", ROOT)
+    yowl = session_entry(_visit_session(content={"petVoice": 1}), {}, "t6", ROOT)
+    seen = session_entry(_visit_session(kind="event", event_kind="pet"), {}, "t6", ROOT)
+    assert visit["filters"] == ["toileting"]
+    assert yowl["filters"] == ["health_alert", "toileting"]
+    assert seen["filters"] == ["pet"]
+
+
+def test_today_counts_visits_and_their_average_duration():
+    today = [_visit_session(duration_sec=60), _visit_session(duration_sec=91),
+             _visit_session(duration_sec=None),
+             _visit_session(kind="event", event_kind="cleaning")]
+    summary = build_timeline([], {}, "t6", ROOT, today=today)["attributes"]["today"]
+    assert summary["visits"] == 3
+    assert summary["avg_duration"] == 76  # of the two timed visits
+    assert (summary["counts"]["all"], summary["counts"]["toileting"],
+            summary["counts"]["cleaning"]) == (4, 3, 1)
 
 
 def test_the_sensor_reads_its_own_topic_for_value_and_attributes():
