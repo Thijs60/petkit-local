@@ -6,7 +6,8 @@
  *   - status banners (offline, error, cat inside),
  *   - today's numbers (visits, average duration),
  *   - the Timeline (sensor.<prefix>_timeline, see ha/timeline.py) with filter
- *     chips, photos and playable clips inline,
+ *     chips, each card's cleaning steps, and a viewer with the Highlight,
+ *     Playback and Timelapse recordings and the waste-photo gallery,
  *   - a bottom bar with the main actions that hides while scrolling down,
  *     and a "More" sheet with every other action.
  *
@@ -20,13 +21,14 @@
  *   type: custom:petkit-card
  *   prefix: petkit_t6_20241114tb0758          # entity id prefix (required)
  *   camera: camera.my_litterbox_camera        # live view; default: last snapshot
- *   media_root: media-source://media_source/local/Petkit
+ *   media_root: media-source://media_source/petkit   # HA media dir holding petkit-local's
+ *                                                    # media root (see `media_dirs`)
  *   settings_path: /dashboard-petkit/litter-box-settings
  *   bar: [scoop, pack_waste, light]           # button keys or {entity, name, icon, confirm}
  *   more: [deodorize, level_litter, reset, pause, resume]
  */
 
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -57,7 +59,15 @@ const CHIPS = [
 
 // The data-* attributes a click acts on; anything else (an <img>'s data-path)
 // is passed over so the tap reaches the button around it.
-const CLICK_KEYS = ['filter', 'press', 'more', 'nav', 'snapshot', 'clip', 'close'];
+const CLICK_KEYS = ['filter', 'press', 'more', 'nav', 'media', 'tab', 'step', 'close'];
+
+// The recordings a card can have, in the order the viewer offers them. Keys
+// are the sensor's (`ha/timeline.py::media_entry`).
+const VIDEO_TABS = [
+  ['clip', 'Highlight'],
+  ['full', 'Playback'],
+  ['lapse', 'Timelapse'],
+];
 
 const BAD = ['', 'unknown', 'unavailable', 'none', 'None', 'normal', 'Normal', 'OK', 'ok'];
 
@@ -103,10 +113,19 @@ const CARD_CSS = `
     color: var(--secondary-text-color); }
   .sub { font-size: 13px; color: var(--secondary-text-color); margin-top: 2px; }
   .thumb { position: relative; width: 84px; height: 56px; border-radius: 8px; overflow: hidden; cursor: pointer;
-    background: var(--secondary-background-color); border: 0; padding: 0; }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    background: var(--secondary-background-color); border: 0; padding: 0; flex: none; }
+  .thumb img, .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
   .thumb ha-icon { position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; color: #fff;
     filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
+  .thumb .n { position: absolute; top: 3px; right: 3px; min-width: 16px; padding: 0 4px; border-radius: 9px;
+    background: rgba(0,0,0,.65); color: #fff; font-size: 11px; line-height: 16px; }
+  .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 1px 4px; font-size: 10px; color: #fff;
+    background: linear-gradient(transparent, rgba(0,0,0,.7)); text-align: center; }
+  .steps { padding: 0 16px 8px 72px; }
+  .step { display: grid; grid-template-columns: 52px 1fr; gap: 6px; padding: 3px 0; font-size: 13px;
+    color: var(--secondary-text-color); }
+  .step .lbl { color: var(--primary-text-color); }
+  .tiles { display: flex; gap: 6px; margin-top: 4px; }
   .empty { padding: 16px; color: var(--secondary-text-color); text-align: center; }
   .spacer { height: 72px; }
 `;
@@ -138,10 +157,20 @@ const PORTAL_CSS = `
   .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--divider-color); margin: 4px auto 12px; }
   .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .viewer { position: fixed; inset: 0; z-index: 8; background: rgba(0,0,0,.92); display: flex;
-    align-items: center; justify-content: center; }
-  .viewer img, .viewer video { max-width: 100%; max-height: 100%; }
-  .close { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 8px; border: 0; background: none;
-    color: #fff; cursor: pointer; padding: 8px; }
+    flex-direction: column; }
+  .vhead { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 8px 8px 12px; }
+  .vtab { border: 1px solid rgba(255,255,255,.25); background: none; color: #fff; font: inherit; font-size: 14px;
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .vtab.on { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.5); }
+  .vtab[disabled] { opacity: .45; cursor: default; }
+  .vbody { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; }
+  .vbody img, .vbody video { width: 100%; height: 100%; object-fit: contain; }
+  .vmsg { color: #ccc; padding: 24px; text-align: center; }
+  .vnav { position: absolute; top: 50%; transform: translateY(-50%); border: 0; background: rgba(0,0,0,.4);
+    color: #fff; border-radius: 50%; width: 44px; height: 44px; cursor: pointer; }
+  .vnav.prev { left: 8px; } .vnav.next { right: 8px; }
+  .vcount { color: #ccc; font-size: 13px; text-align: center; padding: 8px 0 calc(12px + env(safe-area-inset-bottom)); }
+  .close { margin-left: auto; border: 0; background: none; color: #fff; cursor: pointer; padding: 8px; }
   .close ha-icon { --mdc-icon-size: 28px; }
 `;
 
@@ -293,6 +322,9 @@ class PetkitCard extends HTMLElement {
     const timeline = this._st(this._id('sensor', 'timeline'));
     const attrs = (timeline && timeline.attributes) || {};
     const sessions = attrs.sessions || [];
+    // Paths come without the device folder they all share (`dir`).
+    this._dir = attrs.dir || '';
+    this._refs = [];
     const today = attrs.today || {};
     const err = this._st(this._id('sensor', 'error'));
     const occupied = this._st(this._id('binary_sensor', 'toilet_occupied'));
@@ -360,12 +392,14 @@ class PetkitCard extends HTMLElement {
   _row(s) {
     const by = s.by === 'weight' ? 'by weight' : s.by === 'manual' ? 'corrected' : '';
     const pet = s.pet ? `<b>${esc(s.pet)}</b>${by ? `<span class="tag">${by}</span>` : ''}` : '';
-    const media = s.snapshot || s.clip;
-    const thumb = media
-      ? `<button class="thumb" data-snapshot="${esc(s.snapshot || '')}" data-clip="${esc(s.clip || '')}" aria-label="Open media">
-          ${s.snapshot ? `<img data-path="${esc(s.snapshot)}" alt="">` : ''}
-          ${s.clip ? '<ha-icon icon="mdi:play-circle"></ha-icon>' : ''}</button>`
-      : '<span></span>';
+    // The card's own media is one tile: its photo, opening its recordings.
+    const thumb = s.m ? this._tile(s.m, 'video', !s.m.still) : '<span></span>';
+    const steps = (s.steps || [])
+      .map(
+        st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
+          <span class="lbl">${esc(st.label)}</span>${st.m ? `<div class="tiles">${this._stepTiles(st.m)}</div>` : ''}</div></div>`,
+      )
+      .join('');
     return `<div class="row">
       <div class="time">${esc(this._time(s.ts))}</div>
       <div class="what">
@@ -373,7 +407,42 @@ class PetkitCard extends HTMLElement {
         <div class="sub">${esc(s.title)}</div>
       </div>
       ${thumb}
-    </div>`;
+    </div>${steps ? `<div class="steps">${steps}</div>` : ''}`;
+  }
+
+  // A cleaning step, like the panel: its recording, and its waste photos as a
+  // separate gallery tile ("Check waste" with a count).
+  _stepTiles(m) {
+    let html = '';
+    const ownStill = m.still && !(m.waste || []).includes(m.still);
+    if (VIDEO_TABS.some(([k]) => m[k]) || m.wait) html += this._tile(m, 'video', !ownStill);
+    else if (ownStill) html += this._tile(m, 'video');
+    for (const [key, cap] of [
+      ['waste', 'Check waste'],
+      ['health', 'Health'],
+    ]) {
+      if (m[key] && m[key].length) html += this._tile(m, key, false, cap);
+    }
+    return html;
+  }
+
+  /** One tile. `mode` is what it opens: `video` (or the photo, with none),
+   * or a gallery (`waste`/`health`). `frame` shows the recording's first
+   * frame instead of a photo, for a step whose only still is a waste photo
+   * that already has a tile of its own. */
+  _tile(m, mode, frame = false, cap = '') {
+    const ref = this._refs.push(m) - 1;
+    const gallery = mode !== 'video';
+    const still = gallery ? m[mode][0] : m.still;
+    const video = VIDEO_TABS.map(([k]) => m[k]).find(Boolean);
+    let face = '';
+    if (frame && video)
+      face = `<video data-path="${esc(video)}" muted preload="metadata" playsinline></video>`;
+    else if (still) face = `<img data-path="${esc(still)}" alt="">`;
+    const play = !gallery && (video || m.wait) ? '<ha-icon icon="mdi:play-circle"></ha-icon>' : '';
+    const n = gallery && m[mode].length > 1 ? `<span class="n">${m[mode].length}</span>` : '';
+    return `<button class="thumb" data-media="${ref}" data-mode="${mode}" aria-label="${esc(cap || 'Open media')}">
+      ${face}${play}${n}${cap ? `<span class="cap">${esc(cap)}</span>` : ''}</button>`;
   }
 
   _renderPortal() {
@@ -452,9 +521,19 @@ class PetkitCard extends HTMLElement {
       this._sheet(false);
       history.pushState(null, '', d.nav);
       window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
-    } else if (d.snapshot !== undefined || d.clip !== undefined) {
-      this._view(d.snapshot, d.clip);
+    } else if (d.media !== undefined) {
+      const m = this._refs[Number(d.media)];
+      if (m) this._open(m, d.mode || 'video');
+    } else if (d.tab) {
+      this._viewer.tab = d.tab;
+      this._renderViewer();
+    } else if (d.step) {
+      const v = this._viewer;
+      const n = v.m[v.mode].length;
+      v.i = (v.i + Number(d.step) + n) % n;
+      this._renderViewer();
     } else if (d.close) {
+      this._viewer = null;
       this._portal.shadowRoot.querySelector('.viewer-slot').innerHTML = '';
     }
   }
@@ -496,28 +575,68 @@ class PetkitCard extends HTMLElement {
     );
   }
 
-  async _view(snapshot, clip) {
+  // --- the media viewer ------------------------------------------------------
+  //
+  // Like the panel's: a recording opens on its Highlight, with tabs for the
+  // full Playback and the Timelapse; a gallery (waste/health photos) pages
+  // through its photos. A Playback that is still being stitched is shown as
+  // a disabled tab rather than offered as a 4-second fragment.
+
+  _open(m, mode) {
+    const tab = VIDEO_TABS.map(([k]) => k).find(k => m[k]) || null;
+    this._viewer = { m, mode, tab, i: 0 };
+    this._renderViewer();
+  }
+
+  async _renderViewer() {
+    const v = this._viewer;
+    if (!v) return;
     const slot = this._portal.shadowRoot.querySelector('.viewer-slot');
-    const path = clip || snapshot;
-    if (!path) return;
-    const url = await this._resolve(path);
-    if (!url) return this._toast('Could not open this media');
-    const poster = clip && snapshot ? await this._resolve(snapshot) : '';
-    slot.innerHTML = `<div class="viewer" data-close="1">
-      ${
-        clip
-          ? `<video src="${esc(url)}" ${poster ? `poster="${esc(poster)}"` : ''} controls autoplay playsinline></video>`
-          : `<img src="${esc(url)}" alt="">`
+    const m = v.m;
+    let tabs = '';
+    let path = null;
+    let kind = 'img';
+    let count = '';
+    let nav = '';
+    if (v.mode === 'video') {
+      tabs = VIDEO_TABS.filter(([k]) => m[k] || (k === 'full' && m.wait))
+        .map(([k, label]) =>
+          m[k]
+            ? `<button class="vtab${k === v.tab ? ' on' : ''}" data-tab="${k}">${label}</button>`
+            : `<button class="vtab" disabled>${label} (processing)</button>`,
+        )
+        .join('');
+      if (v.tab) {
+        path = m[v.tab];
+        kind = 'video';
+      } else {
+        path = m.still;
       }
-      <button class="close" data-close="1" aria-label="Close"><ha-icon icon="mdi:close"></ha-icon></button></div>`;
-    // A tap on the video itself must not close the viewer.
-    const media = slot.querySelector('video, img');
-    if (media) media.addEventListener('click', ev => ev.stopPropagation());
+    } else {
+      const list = m[v.mode];
+      path = list[v.i];
+      if (list.length > 1) {
+        count = `<div class="vcount">${v.i + 1} / ${list.length}</div>`;
+        nav = `<button class="vnav prev" data-step="-1" aria-label="Previous">‹</button>
+          <button class="vnav next" data-step="1" aria-label="Next">›</button>`;
+      }
+    }
+    const head = `<div class="vhead">${tabs}<button class="close" data-close="1" aria-label="Close"><ha-icon icon="mdi:close"></ha-icon></button></div>`;
+    const url = path ? await this._resolve(path) : '';
+    if (this._viewer !== v) return; // closed or moved on while signing
+    const poster = kind === 'video' && m.still ? await this._resolve(m.still) : '';
+    let body;
+    if (!url) body = '<div class="vmsg">This media is not available (yet).</div>';
+    else if (kind === 'video')
+      body = `<video src="${esc(url)}"${poster ? ` poster="${esc(poster)}"` : ''} controls autoplay playsinline></video>`;
+    else body = `<img src="${esc(url)}" alt="">`;
+    slot.innerHTML = `<div class="viewer">${head}<div class="vbody">${body}${nav}</div>${count}</div>`;
   }
 
   // --- media ---------------------------------------------------------------
 
-  async _resolve(path) {
+  async _resolve(rel) {
+    const path = this._dir ? `${this._dir}/${rel}` : rel;
     const hit = this._media.get(path);
     if (hit && Date.now() - hit.at < 45 * 60 * 1000) return hit.url;
     const root = this._config.media_root.replace(/\/$/, '');
@@ -537,14 +656,16 @@ class PetkitCard extends HTMLElement {
   }
 
   _loadThumbs() {
-    for (const img of this._root.querySelectorAll('img[data-path]')) {
+    for (const el of this._root.querySelectorAll('img[data-path], video[data-path]')) {
       // A signed URL is no proof the file is there: HA signs any path. A
       // missing file (or a media folder HA cannot see) hides the photo
       // rather than showing a broken-image icon.
-      img.addEventListener('error', () => img.remove(), { once: true });
-      this._resolve(img.dataset.path).then(url => {
-        if (url) img.src = url;
-        else img.remove();
+      el.addEventListener('error', () => el.remove(), { once: true });
+      this._resolve(el.dataset.path).then(url => {
+        if (!url) return el.remove();
+        // A recording's tile shows a frame from half a second in, which is
+        // what the panel's server-side thumbnail is too.
+        el.src = el.tagName === 'VIDEO' ? `${url}#t=0.5` : url;
       });
     }
   }
@@ -555,10 +676,11 @@ class PetkitCard extends HTMLElement {
     return (this._hass.locale && this._hass.locale.language) || this._hass.language || undefined;
   }
 
-  _time(ts) {
+  _time(ts, seconds = false) {
     return new Date(ts * 1000).toLocaleTimeString(this._lang(), {
       hour: '2-digit',
       minute: '2-digit',
+      ...(seconds ? { second: '2-digit' } : {}),
     });
   }
 

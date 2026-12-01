@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The HA Timeline carries what the panel's does.** Each card now lists its
+  cleaning steps (the "Auto cleaning completed" after a visit, with that
+  cleaning's own clip and waste photos), and offers every recording by the
+  panel's own rules: Highlight, the stitched Playback (marked as processing
+  until it is stitched, never a 4 s fragment) and the Timelapse, plus the
+  waste and health galleries. The rules moved to `media/slots.py` so both
+  timelines share one copy. The device folder every path starts with is sent
+  once (`dir`) to stay under HA's attribute limit (about 12 fully recorded
+  visits). petkit-card 1.1.0 shows the steps, and its viewer has the panel's
+  Highlight / Playback / Timelapse tabs and pages through photo galleries.
 - **"Bags Left" on the Purobot Ultra is now "Bags Used".** `packageCount` went
   up by one after a Pack on a live T6, so it counts bags used. The entity id
   stays; only its name changes.

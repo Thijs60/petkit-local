@@ -7,8 +7,12 @@ happened. Its attributes hold the newest cards, compact enough that a markdown
 card can loop over them.
 
 Built from the same grouping as the panel (`events/sessions.py`) and the same
-labels (`events/decode.py`), so a card reads the same in both places. Only the
-card-level line is sent. The panel's sub-steps and Debug info stay there.
+labels (`events/decode.py`) and media rules (`media/slots.py`), so a card reads
+the same in both places: its line, its sub-steps (the cleaning after a visit)
+and every recording and photo it can open. Debug info stays in the panel.
+
+Media paths are relative to the media root, minus the device folder they all
+share, which is sent once as the `dir` attribute.
 
 HA's recorder refuses to store attributes over 16 KiB and logs a warning on
 every state change that exceeds it, so the list is capped by size as well as by
@@ -23,6 +27,7 @@ from typing import Any
 
 from petkit_local.events import codes, decode
 from petkit_local.events.sessions import filter_buckets, filter_counts
+from petkit_local.media.slots import has_media, session_media_slots
 
 #: Cards kept. Enough for a day or two of a two-cat household, small enough
 #: that a phone renders the card instantly.
@@ -55,10 +60,6 @@ KIND_ICON = {
     "system": "mdi:cog-outline",
 }
 
-_STILL_ROLES = ("eventImage", "wasteCheck")
-_CLIP_ROLES = ("dynamicVideo", "highLight")
-
-
 def _tag(kind: str | None) -> str:
     return KIND_TAG.get(kind or "", (kind or "event").replace("_", " ").capitalize())
 
@@ -87,46 +88,80 @@ def _title(session: dict[str, Any], device_type: str | None) -> str:
     return " · ".join([label, *facts])
 
 
-def _relative(path: str | None, media_root: str) -> str | None:
-    """A stored media path relative to the media root, with forward slashes.
-
-    That is how HA's media browser names the file under its media folder.
-    """
-    if not path:
-        return None
-    try:
-        rel = os.path.relpath(path, media_root)
-    except ValueError:
-        return None
-    if rel.startswith(".."):
+def _slash(rel: str | None) -> str | None:
+    """A media-root-relative path as HA's media browser names it: forward
+    slashes, and never one that climbs out of the media root."""
+    if not rel or rel.startswith(".."):
         return None
     return rel.replace(os.sep, "/")
 
 
-def _pick(media: list[dict[str, Any]], roles: tuple[str, ...], media_root: str) -> str | None:
-    """The first ready file of the first role that has one."""
-    for role in roles:
-        for m in media:
-            if m.get("category") == role and m.get("status") == "ready":
-                rel = _relative(m.get("media_path"), media_root)
-                if rel:
-                    return rel
-    return None
+def media_entry(rows: list[dict[str, Any]], media_root: str,
+                now: float | None = None) -> dict[str, Any] | None:
+    """What a card can open, by the same rules as the panel (`media/slots.py`).
+
+    `still` (poster, else the first waste photo), `clip` (the ~4 s highlight),
+    `full` (the stitched playback), `lapse` (the timelapse), `waste` and
+    `health` (photo galleries), and `wait: true` while the playback is still
+    being stitched. Only the keys that have something are present; None when
+    there is nothing to show at all.
+    """
+    slots = session_media_slots(rows, media_root, now=now)
+    if not has_media(slots):
+        return None
+    out: dict[str, Any] = {}
+    for key, slot in (("still", "snapshot_url"), ("clip", "highlight_url"),
+                      ("full", "playback_url"), ("lapse", "preview_url")):
+        rel = _slash(slots.get(slot))
+        if rel:
+            out[key] = rel
+    for key in ("waste", "health"):
+        rels = [r for r in (_slash(x) for x in slots.get(key) or []) if r]
+        if rels:
+            out[key] = rels
+    if slots.get("video_pending"):
+        out["wait"] = True
+    return out or None
+
+
+def _steps(session: dict[str, Any], device_type: str | None, media_root: str,
+           now: float | None) -> list[dict[str, Any]]:
+    """The card's sub-lines: "Cleaning - work started", "Auto cleaning
+    completed", each with its own media (the cleaning's clip and waste photos
+    belong to the cleaning, not to the visit).
+
+    The low-level steps the panel folds behind "show N more steps" are left
+    out, unless one of them is the line holding an episode's media.
+    """
+    steps = []
+    for e in session.get("sub_events") or []:
+        media = media_entry(e.get("media") or [], media_root, now)
+        if e.get("detail") and media is None:
+            continue
+        step: dict[str, Any] = {
+            "ts": e.get("ts"),
+            "label": decode.event_label(e.get("event_type"), e.get("content") or {},
+                                        device_type, e.get("state")),
+        }
+        if media:
+            step["m"] = media
+        steps.append(step)
+    return steps
 
 
 def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
-                  device_type: str | None, media_root: str) -> dict[str, Any]:
+                  device_type: str | None, media_root: str,
+                  now: float | None = None) -> dict[str, Any]:
     """One grouped session as the sensor attribute carries it.
 
-    `ts` is epoch seconds, which a template formats with
-    `timestamp_custom('%H:%M')` in HA's own timezone. `snapshot`/`clip` are
-    media-root-relative paths, or None.
+    `ts` is epoch seconds. `m` is the card's own media (`media_entry`) and
+    `steps` its sub-lines (`_steps`); both are left out when empty, because
+    every byte counts against HA's attribute limit.
     """
     kind = session.get("event_kind")
     pet_id = session.get("pet_id")
     pet = pets.get(pet_id) if pet_id is not None else None
-    media = session.get("media") or []
-    return {
+    entry: dict[str, Any] = {
         "id": session.get("id"),
         "ts": session.get("display_ts") or session.get("ts"),
         "kind": kind,
@@ -138,9 +173,14 @@ def session_entry(session: dict[str, Any], pets: dict[int, dict[str, Any]],
         "title": _title(session, device_type),
         "pet": pet.get("name") if pet else None,
         "by": session.get("attribution") if pet else None,
-        "snapshot": _pick(media, _STILL_ROLES, media_root),
-        "clip": _pick(media, _CLIP_ROLES, media_root),
     }
+    media = media_entry(session.get("media") or [], media_root, now)
+    if media:
+        entry["m"] = media
+    steps = _steps(session, device_type, media_root, now)
+    if steps:
+        entry["steps"] = steps
+    return entry
 
 
 def today_summary(sessions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -163,23 +203,66 @@ def build_timeline(sessions: list[dict[str, Any]], pets: dict[int, dict[str, Any
                    device_type: str | None, media_root: str,
                    today: list[dict[str, Any]] | None = None,
                    max_sessions: int = MAX_SESSIONS,
-                   max_bytes: int = MAX_ATTR_BYTES) -> dict[str, Any]:
+                   max_bytes: int = MAX_ATTR_BYTES,
+                   now: float | None = None) -> dict[str, Any]:
     """The sensor's state document from grouped sessions (newest first).
 
-    Answers `{"latest": iso | None, "attributes": {"sessions": [...],
-    "today": {...}}}`; `today` (see `today_summary`) is built from `today`, the
+    Answers `{"latest": iso | None, "attributes": {"dir": str,
+    "sessions": [...], "today": {...}}}`; `today` (see `today_summary`) is built from `today`, the
     grouped sessions of the current local day, which may be more than the
     newest cards. `latest` is the state of a timestamp sensor, so it is ISO
     with a zone.
     """
     summary = today_summary(today or [])
-    entries = [session_entry(s, pets, device_type, media_root)
+    entries = [session_entry(s, pets, device_type, media_root, now)
                for s in sessions[:max_sessions]]
+    folder = _strip_folder(entries)
+    attrs = {"dir": folder, "sessions": entries, "today": summary}
     # Drop the oldest cards until the attributes fit. Measured as HA will
     # store them, so a long pet name cannot push the list over the limit.
-    while entries and len(json.dumps({"sessions": entries, "today": summary})) > max_bytes:
+    while entries and len(json.dumps(attrs)) > max_bytes:
         entries.pop()
     latest = None
     if entries and entries[0].get("ts"):
         latest = datetime.fromtimestamp(entries[0]["ts"], tz=timezone.utc).isoformat()
-    return {"latest": latest, "attributes": {"sessions": entries, "today": summary}}
+    return {"latest": latest, "attributes": attrs}
+
+
+def _media_dicts(entries: list[dict[str, Any]]):
+    """Every media dict in the cards and their steps."""
+    for e in entries:
+        if e.get("m"):
+            yield e["m"]
+        for step in e.get("steps") or []:
+            if step.get("m"):
+                yield step["m"]
+
+
+def _strip_folder(entries: list[dict[str, Any]]) -> str:
+    """Cut the device folder every path starts with, and return it.
+
+    One device's files all live under its own folder (`media/layout.py`), so
+    the ~30 characters of "Purobot Ultra (T6 30005690)/" repeated on every
+    path are pure overhead against the attribute limit. Only cut when EVERY
+    path shares it, so a card can always rebuild a path as `dir/path`.
+    """
+    paths: list[str] = []
+    for m in _media_dicts(entries):
+        for v in m.values():
+            if isinstance(v, str):
+                paths.append(v)
+            elif isinstance(v, list):
+                paths.extend(v)
+    if not paths or "/" not in paths[0]:
+        return ""
+    first = paths[0].split("/", 1)[0]
+    if not all(p.startswith(first + "/") for p in paths):
+        return ""
+    cut = len(first) + 1
+    for m in _media_dicts(entries):
+        for k, v in m.items():
+            if isinstance(v, str):
+                m[k] = v[cut:]
+            elif isinstance(v, list):
+                m[k] = [p[cut:] for p in v]
+    return first

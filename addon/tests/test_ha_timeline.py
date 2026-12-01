@@ -50,23 +50,81 @@ def test_a_deleted_pet_names_nobody():
     assert (e["pet"], e["by"]) == (None, None)
 
 
-def test_media_is_offered_relative_to_the_media_root():
-    still = os.path.join(ROOT, "T6", "Snapshots", "2026-12-01", "10-00-00 Toilet visit.jpg")
-    clip = os.path.join(ROOT, "T6", "Clips", "2026-12-01", "10-00-00 Toilet visit.mp4")
-    media = [
-        {"category": "dynamicVideo", "status": "ready", "media_path": clip},
-        {"category": "eventImage", "status": "pending", "media_path": None},
-        {"category": "wasteCheck", "status": "ready", "media_path": still},
+def _file(role, name, **kw):
+    """One ready media row under the T6's folder."""
+    path = os.path.join(ROOT, "T6", role, "2026-12-01", name)
+    return {"category": kw.pop("category"), "status": "ready", "media_path": path, **kw}
+
+
+def _visit_media():
+    return [
+        _file("Snapshots", "10-00-00 Toilet visit.jpg", category="eventImage"),
+        _file("Clips", "10-00-06 Toilet visit.mp4", category="dynamicVideo"),
+        _file("Playback", "10-00-00 Toilet visit.mp4", category="fullVideo",
+              stitch_state="stitched"),
+        _file("Timelapse", "10-00-00 Toilet visit.mp4", category="cloudDouble",
+              stitch_state="stitched"),
     ]
-    e = session_entry(_visit_session(media=media), {}, "t6", ROOT)
-    assert e["snapshot"] == "T6/Snapshots/2026-12-01/10-00-00 Toilet visit.jpg"
-    assert e["clip"] == "T6/Clips/2026-12-01/10-00-00 Toilet visit.mp4"
+
+
+def test_a_card_offers_every_recording_the_panel_does():
+    e = session_entry(_visit_session(media=_visit_media()), {}, "t6", ROOT)
+    assert e["m"] == {
+        "still": "T6/Snapshots/2026-12-01/10-00-00 Toilet visit.jpg",
+        "clip": "T6/Clips/2026-12-01/10-00-06 Toilet visit.mp4",
+        "full": "T6/Playback/2026-12-01/10-00-00 Toilet visit.mp4",
+        "lapse": "T6/Timelapse/2026-12-01/10-00-00 Toilet visit.mp4",
+    }
+
+
+def test_a_playback_still_being_stitched_is_not_offered_as_a_fragment():
+    chunk = _file("Playback", "10-00-00 chunk.ts", category="fullVideo")
+    pending = {"category": "fullVideo", "status": "pending", "media_path": None}
+    e = session_entry(_visit_session(media=[chunk, pending]), {}, "t6", ROOT)
+    assert e["m"] == {"wait": True}
 
 
 def test_a_file_outside_the_media_root_is_not_offered():
     outside = os.path.join(os.sep, "data", "x.jpg")
     media = [{"category": "eventImage", "status": "ready", "media_path": outside}]
-    assert session_entry(_visit_session(media=media), {}, "t6", ROOT)["snapshot"] is None
+    assert "m" not in session_entry(_visit_session(media=media), {}, "t6", ROOT)
+
+
+def test_a_visit_carries_its_cleaning_steps_with_their_own_media():
+    """Like the panel: the cleaning's clip and waste photos hang off the
+    cleaning line, and the low-level steps without media are left out."""
+    waste = [_file("Waste", f"10-05-00 Check waste {i}.jpg", category="wasteCheck")
+             for i in (1, 2, 3)]
+    clip = _file("Clips", "10-03-00 Cleaning.mp4", category="dynamicVideo")
+    subs = [
+        {"event_type": "5", "ts": T0 + 200, "detail": False, "content": {}, "media": []},
+        {"event_type": "99", "ts": T0 + 210, "detail": True, "content": {}, "media": []},
+        {"event_type": "6", "ts": T0 + 330, "detail": False, "content": {},
+         "media": [clip, *waste]},
+    ]
+    e = session_entry(_visit_session(sub_events=subs), {}, "t6", ROOT)
+    assert [s["ts"] for s in e["steps"]] == [T0 + 200, T0 + 330]
+    assert all(s["label"] for s in e["steps"])
+    assert "m" not in e["steps"][0]
+    assert e["steps"][1]["m"]["clip"] == "T6/Clips/2026-12-01/10-03-00 Cleaning.mp4"
+    assert len(e["steps"][1]["m"]["waste"]) == 3
+    assert e["steps"][1]["m"]["still"] == e["steps"][1]["m"]["waste"][0]
+
+
+def test_the_shared_device_folder_is_sent_once():
+    doc = build_timeline([_visit_session(media=_visit_media())], {}, "t6", ROOT)
+    attrs = doc["attributes"]
+    assert attrs["dir"] == "T6"
+    assert attrs["sessions"][0]["m"]["full"] == "Playback/2026-12-01/10-00-00 Toilet visit.mp4"
+
+
+def test_the_folder_is_kept_when_not_every_path_shares_it():
+    other = {"category": "eventImage", "status": "ready",
+             "media_path": os.path.join(ROOT, "D4SH", "Snapshots", "x.jpg")}
+    doc = build_timeline([_visit_session(media=_visit_media()),
+                          _visit_session(id=2, media=[other])], {}, "t6", ROOT)
+    assert doc["attributes"]["dir"] == ""
+    assert doc["attributes"]["sessions"][1]["m"]["still"] == "D4SH/Snapshots/x.jpg"
 
 
 def test_the_state_is_the_newest_card_and_the_list_is_capped():
