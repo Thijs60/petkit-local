@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A Timeline card says "waste", not "waste 10 g".** `shit_weight` reads 10
+  on every visit of a T6, whatever was left, so the number told nothing. It
+  stays in the card's Debug info.
 - **A visit can be both cats.** Two cats sometimes use the box together and
   weigh in as one 8 kg visit. The Timeline's "who was this?" picker now offers
   every pair ("Poppy & Iskender") besides each cat and Nobody. Such a visit

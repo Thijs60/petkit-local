@@ -570,9 +570,10 @@ def summary_bits(event_type: str | None,
         return []
 
     bits: list[str] = []
+    # That there was waste, not how much: `shit_weight` reads 10 on every
+    # visit of a T6, whatever was left, so it stays in Debug info only.
     if to_int(content.get("is_shit"), 0):
-        weight = to_float(content.get("shit_weight"), None)
-        bits.append(f"waste {_grams(weight)[0]}" if weight else "waste")
+        bits.append("waste")
     level = to_float(content.get("litter_percent"), None)
     if level is not None and to_int(content.get("result"), None) is not None:
         bits.append(f"litter {level:g}%")
