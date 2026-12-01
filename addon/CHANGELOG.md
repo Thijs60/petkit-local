@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A Timeline sensor for Home Assistant.** Every litter box, feeder and
+  fountain gets `sensor.…_timeline`: its state is when the newest Timeline card
+  happened, and its `sessions` attribute holds the newest 20 cards, built from
+  the same grouping and labels as the panel's Timeline tab (time, kind, pet
+  and how it was attributed, the card's summary line, and media-root-relative
+  paths of its snapshot and clip). A markdown card can loop over it, so the
+  Timeline is visible to every HA user, not only the admins who can open the
+  panel. It reads its own retained topic, `petkit-local/{id}/timeline`, rebuilt
+  a few seconds after a burst of events or media and on every HA connect, and
+  is capped well below HA's 16 KiB attribute limit.
 - **Camera Position on the Purobot Ultra (experimental).** A select that writes
   `cameraPosition` with `property.set`, like any other setting. The T6 reports
   the field (value 2 seen); the values offered (1-3) and the number encoding

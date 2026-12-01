@@ -30,7 +30,7 @@ from petkit_local.ha.entities.buttons import (
 )
 from petkit_local.ha.entities.camera import CAMERA_ENTITIES
 from petkit_local.ha.entities.events import (
-    FEEDER_EVENTS, FOUNTAIN_W7H_EVENTS, LITTER_EVENTS,
+    FEEDER_EVENTS, FOUNTAIN_W7H_EVENTS, LITTER_EVENTS, TIMELINE_ENTITIES,
 )
 from petkit_local.ha.entities.numbers import (
     FEEDER_CAMERA_NUMBERS, FEEDER_DUAL_NUMBERS, FEEDER_NUMBERS,
@@ -115,6 +115,9 @@ class CategorySpec:
     #: `tests/test_entity_backing.py` exists to catch. Excluding is not the same
     #: as deleting: the entity stays real for every other model in the family.
     model_excludes: tuple[tuple[str, frozenset[str]], ...] = ()
+    #: Entities every device of the category gets, appended after everything
+    #: above so adding one never moves an existing entity.
+    trailing_entities: tuple[EntityDef, ...] = ()
 
     def entities_for(self, has_camera: bool, device_type: str = "") -> list[EntityDef]:
         """HA entity definitions for one device, in discovery order.
@@ -136,6 +139,7 @@ class CategorySpec:
         for model, extra in self.model_entities:
             if model == codename:
                 entities.extend(extra)
+        entities.extend(e for e in self.trailing_entities if e.key not in excluded)
         return entities
 
     def state_topics_for(self, has_camera: bool, device_type: str = "") -> list[str]:
@@ -197,6 +201,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # means elsewhere, here it is a physical action behind a label about a
         # consumable, so the button goes and `pack_waste` (model_entities above)
         # says what the code actually does.
+        trailing_entities=(*TIMELINE_ENTITIES,),
         model_excludes=(
             ("t6", frozenset({"reset_n50"})),
         ),
@@ -251,6 +256,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # measurement with no unit anyone can name, not grams and not a
         # percentage. `battery_installed` reads `batteryPower`, where the device
         # sends `batV`/`ubat`.
+        trailing_entities=(*TIMELINE_ENTITIES,),
         model_excludes=(
             ("d4sh", frozenset({
                 "food_low", "food_in_bowl", "food_bowl_pct", "battery_installed",
@@ -327,6 +333,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # names come from the reference integration's CLOUD model, which is
         # PetKit's account-side view of the Bluetooth fountains — a different
         # device generation, not a different spelling.
+        trailing_entities=(*TIMELINE_ENTITIES,),
         model_excludes=(
             ("w7h", frozenset({
                 # No `workState` in the payload at all. Publishing it meant a

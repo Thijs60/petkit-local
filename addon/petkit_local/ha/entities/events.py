@@ -55,3 +55,16 @@ FOUNTAIN_W7H_EVENTS = [
               icon="mdi:alert",
               options=["error_start", "error_over"]),
 ]
+
+#: The Timeline sensor, on every device that reports events. Its state is when
+#: the newest card happened; its `sessions` attribute is the newest cards, as
+#: built by `ha/timeline.py`. It reads its own topic (`EntityDef.topic`)
+#: because the list is rebuilt from the event store, not from a state report,
+#: and is several kilobytes: re-sending it with every telemetry frame would
+#: multiply the traffic to HA for nothing.
+TIMELINE_ENTITIES = [
+    EntityDef(component="sensor", key="timeline", name="Timeline",
+              value_path="latest", device_class="timestamp",
+              icon="mdi:timeline-clock-outline", topic="timeline",
+              attributes_path="attributes"),
+]

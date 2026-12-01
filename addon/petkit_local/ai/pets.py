@@ -509,6 +509,7 @@ class PetRegistry:
             if is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL):
                 await self.learn_weight(pet_id, visit_weight(row))
         await self.publish_pets(touched, ha_publisher)
+        _schedule_timeline(ha_publisher, row.get("device_id"))
         return event_id
 
     async def reassign(self, event_id: int, pet_id: int | None,
@@ -526,6 +527,7 @@ class PetRegistry:
             touched.add(pet_id)
             await self.learn_weight(pet_id, visit_weight(row))
         await self.publish_pets(touched, ha_publisher)
+        _schedule_timeline(ha_publisher, row.get("device_id"))
         return row
 
     async def publish_pets(self, pet_ids: set[int], ha_publisher: Any = None) -> None:
@@ -547,3 +549,10 @@ class PetRegistry:
         if not event or event.get("pet_id") is None:
             return None
         return await self.get(event["pet_id"])
+
+
+def _schedule_timeline(ha_publisher: Any, device_id: int | None) -> None:
+    """Ask HA's Timeline sensor for that device to catch up (debounced)."""
+    schedule = getattr(ha_publisher, "schedule_timeline", None)
+    if callable(schedule):
+        schedule(device_id)

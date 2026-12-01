@@ -35,6 +35,8 @@ from petkit_local.ha.command_router import CommandRouter
 from petkit_local.ha.entities.ble import get_ble_entities
 from petkit_local.ha.entities.pet import PET_SENSORS
 from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
+from petkit_local.ha.timeline import build_timeline
+from petkit_local.events.sessions import group_sessions
 from petkit_local.devices.state_parsers import apply_consumable_state
 from petkit_local.ha.commands import LOCAL_DEFAULTS
 from petkit_local.utils.jsonio import read_bytes
@@ -47,6 +49,13 @@ if TYPE_CHECKING:
     from petkit_local.web.hub import EventHub
 
 log = logging.getLogger(__name__)
+
+#: Where a device's Timeline sensor reads (`ha/entities/events.py`).
+TIMELINE_TOPIC = "timeline"
+#: Event rows read per rebuild: the newest 20 cards with room to spare.
+TIMELINE_ROWS = 400
+#: How long a burst of reports and media gets to settle before the rebuild.
+TIMELINE_DEBOUNCE_S = 3.0
 
 
 def device_is_stale(device: Device, now: float, timeout: int) -> bool:
@@ -120,6 +129,8 @@ class HAPublisher:
         self._client = None
         self._connected = False
         self._commands = CommandRouter(self, registry, ble_registry)
+        #: Pending debounced Timeline rebuilds, by device id.
+        self._timeline_tasks: dict[int, asyncio.Task] = {}
 
     @property
     def connected(self) -> bool:
@@ -208,6 +219,7 @@ class HAPublisher:
         for device in self._registry.all():
             await self.publish_discovery(device)
             await self.publish_availability(device)
+            await self.publish_timeline(device)
         if self._ble_registry:
             for ble_dev in self._ble_registry.all():
                 await self.publish_ble_discovery(ble_dev)
@@ -324,7 +336,7 @@ class HAPublisher:
             topic = discovery_topic(entity, device.petkit_id, self._prefix)
             await self._emit(topic, "", retain=True)
 
-        for suffix in ("state", "availability"):
+        for suffix in ("state", "availability", TIMELINE_TOPIC):
             await self._emit(f"petkit-local/{device.petkit_id}/{suffix}", "", retain=True)
 
         log.info("Unpublished %d discovery configs for %s (id=%d)",
@@ -409,6 +421,8 @@ class HAPublisher:
 
         path = media["media_path"]
         category = media.get("category")
+        # A card's snapshot/clip links appear once the file is ready.
+        self.schedule_timeline(device.petkit_id)
 
         # Categories are media *roles* (see events/ingest.py). Snapshot roles
         # are the still images: the per-event poster and the waste gallery.
@@ -429,6 +443,61 @@ class HAPublisher:
         if category in ("fullVideo", "dynamicVideo", "highLight"):
             device.state["lastClipPath"] = self._relative_media_path(path)
             await self.publish_state(device)
+
+    # --- the Timeline sensor -------------------------------------------------
+
+    async def publish_timeline(self, device: Device) -> None:
+        """Rebuild and publish one device's Timeline sensor (`ha/timeline.py`).
+
+        Never raises: it runs inside the connect loop and after an ingest, and
+        neither may fail because the event store had a bad moment.
+        """
+        if not self._client or not self._connected or self.event_store is None:
+            return
+        try:
+            rows = await self.event_store.query_timeline(device_id=device.petkit_id,
+                                                         limit=TIMELINE_ROWS)
+            sessions = group_sessions(rows)
+            # The oldest card may have lost reports to the row limit, so it is
+            # dropped rather than shown half-built.
+            if len(rows) >= TIMELINE_ROWS and sessions:
+                sessions.pop()
+            pets: dict[int, dict] = {}
+            if self.pet_registry is not None:
+                pets = {p["id"]: p for p in await self.pet_registry.all()}
+            doc = build_timeline(sessions, pets, device.device_type, self._media_root)
+        except Exception:
+            log.warning("Could not build the Timeline for %s", device.petkit_id, exc_info=True)
+            return
+        await self._emit(f"petkit-local/{device.petkit_id}/{TIMELINE_TOPIC}",
+                         json.dumps(doc), retain=True)
+
+    def schedule_timeline(self, device_id: int | None,
+                          delay: float = TIMELINE_DEBOUNCE_S) -> None:
+        """Republish a device's Timeline shortly, once per burst.
+
+        One visit arrives as several reports and its media trickles in after
+        it, so rebuilding on each would query the store a dozen times for one
+        card. A call while one is pending does nothing: the pending rebuild
+        reads the store when it runs, so it sees this change too.
+        """
+        if device_id is None:
+            return
+        pending = self._timeline_tasks.get(device_id)
+        if pending is not None and not pending.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _later() -> None:
+            await asyncio.sleep(delay)
+            device = self._registry.get(device_id)
+            if device is not None:
+                await self.publish_timeline(device)
+
+        self._timeline_tasks[device_id] = loop.create_task(_later())
 
     # --- per-pet virtual devices -------------------------------------------
 

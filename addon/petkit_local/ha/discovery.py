@@ -94,6 +94,11 @@ class EntityDef:
     #: Dot path, into the same state document, of a dict HA should show as
     #: this entity's attributes (`json_attributes_topic`). Empty: none.
     attributes_path: str = ""
+    #: Topic suffix of a state document of this entity's own,
+    #: `petkit-local/{device_id}/{topic}`, read in place of the device's
+    #: shared state topic (for both the value and the attributes). For data
+    #: too large or too slow to rebuild on every state report (the Timeline).
+    topic: str = ""
 
     @property
     def unique_id_suffix(self) -> str:
@@ -167,6 +172,8 @@ def build_discovery_payload(
     """
     ids = identifiers or [f"petkit_{device_id}"]
     uid = f"{ids[0]}_{entity.unique_id_suffix}"
+    if entity.topic:
+        state_topic = f"petkit-local/{device_id}/{entity.topic}"
     payload = {
         "name": entity.name,
         "unique_id": uid,
