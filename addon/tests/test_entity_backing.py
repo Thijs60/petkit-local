@@ -48,6 +48,10 @@ UNSEEDED_BY_DESIGN = {
     # `feedSound` is seeded for camera feeders but not for non-camera ones
     # (d3, feeder, feedermini, d4, d4s) where the hardware is unconfirmed.
     "feedSound",
+    # T6 (Purobot Ultra, fw 951): present in every `property/post` (value 2
+    # observed 2026-11-30), so the experimental Camera Position select fills on
+    # the first settings sync. Seeding it would PUSH a camera position.
+    "cameraPosition",
     # W7H. Each is a wire name the device's own `ctrl` registers a set handler
     # for, per the reverse-engineered settings map supplied 2026-07-31
     # (`wire_to_set_handler`), so the write lands. What the map does NOT give is

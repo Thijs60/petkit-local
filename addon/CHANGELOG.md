@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Camera Position on the Purobot Ultra (experimental).** A select that writes
+  `cameraPosition` with `property.set`, like any other setting. The T6 reports
+  the field (value 2 seen); the values offered (1-3) and the number encoding
+  are a guess, confirmed or refuted by the value the box reports back.
 - **Pack Waste no longer freezes a Purobot Ultra (attempt).** After a remote
   Pack the T6 asks `dev_control_ready?ready=1&control=8`; that request had no
   handler, and on the catch-all's empty answer the box froze and dropped MQTT.

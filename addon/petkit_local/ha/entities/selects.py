@@ -73,3 +73,21 @@ FOUNTAIN_W7H_SELECTS = [
               options=["English", "Chinese"],
               option_values=["en_US", "zh_CN"]),
 ]
+
+#: The Purobot Ultra's camera position. **EXPERIMENTAL — a guess, not a
+#: capture.** The T6 reports `cameraPosition` in every status report (2 is the
+#: only value observed, on fw 951), and the PetKit app can move the camera, so
+#: this treats it as an ordinary setting written with `property.set`, like
+#: `sandType`. Unknown: which values exist (1-3 offered), what each means, and
+#: whether the firmware wants a number or a string (`timezone` has to be a
+#: string; most fields are numbers). The box reports the value it actually
+#: uses ~30 s after a write, which is how a guess is confirmed or refuted —
+#: replace this with what a proxied capture of the app shows once there is one.
+LITTER_T6_SELECTS = [
+    # Named without "(experimental)": HA derives the entity id from the name,
+    # and the id must outlive the guess once it is confirmed.
+    EntityDef(component="select", key="camera_position", name="Camera Position",
+              value_path="settings.cameraPosition", icon="mdi:camera-switch",
+              options=["position 1", "position 2", "position 3"],
+              option_values=[1, 2, 3]),
+]
