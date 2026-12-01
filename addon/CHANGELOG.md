@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **petkit-card 1.2.0 plays each card's Highlight inline**, full width under
+  the card's first line, muted and looping. One plays at a time (the first
+  one mostly on screen), and only after the list has stopped scrolling for
+  half a second, so flicking past does not download every clip. A tap opens the
+  viewer on the Timelapse, with the full Playback as the only other tab. The
+  Highlight is in the viewer only for a card that has nothing longer.
 - **The HA Timeline carries what the panel's does.** Each card now lists its
   cleaning steps (the "Auto cleaning completed" after a visit, with that
   cleaning's own clip and waste photos), and offers every recording by the

@@ -6,8 +6,9 @@
  *   - status banners (offline, error, cat inside),
  *   - today's numbers (visits, average duration),
  *   - the Timeline (sensor.<prefix>_timeline, see ha/timeline.py) with filter
- *     chips, each card's cleaning steps, and a viewer with the Highlight,
- *     Playback and Timelapse recordings and the waste-photo gallery,
+ *     chips, each card's Highlight playing inline once scrolling stops, its
+ *     cleaning steps, and a viewer with the Timelapse and Playback recordings
+ *     and the waste-photo gallery,
  *   - a bottom bar with the main actions that hides while scrolling down,
  *     and a "More" sheet with every other action.
  *
@@ -28,7 +29,7 @@
  *   more: [deodorize, level_litter, reset, pause, resume]
  */
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -61,13 +62,19 @@ const CHIPS = [
 // is passed over so the tap reaches the button around it.
 const CLICK_KEYS = ['filter', 'press', 'more', 'nav', 'media', 'tab', 'step', 'close'];
 
-// The recordings a card can have, in the order the viewer offers them. Keys
-// are the sensor's (`ha/timeline.py::media_entry`).
+// The recordings the viewer offers, first one opened by default. Keys are the
+// sensor's (`ha/timeline.py::media_entry`). The ~4 s Highlight (`clip`) is not
+// among them: it plays inline in the list, and the viewer shows it only for a
+// card that has nothing longer.
 const VIDEO_TABS = [
-  ['clip', 'Highlight'],
-  ['full', 'Playback'],
   ['lapse', 'Timelapse'],
+  ['full', 'Playback'],
 ];
+
+const hasVideo = m => !!(m.clip || m.lapse || m.full || m.wait);
+
+// How long the list must sit still before a highlight starts playing.
+const AUTOPLAY_DELAY_MS = 500;
 
 const BAD = ['', 'unknown', 'unavailable', 'none', 'None', 'normal', 'Normal', 'OK', 'ok'];
 
@@ -101,8 +108,16 @@ const CARD_CSS = `
   .chip.on { background: rgba(var(--rgb-primary-color, 3,169,244), .15); color: var(--primary-color); font-weight: 600; }
   .chip span { margin-left: 4px; font-size: 12px; }
   .day { margin: 12px 16px 4px; font-size: 13px; font-weight: 600; color: var(--secondary-text-color); }
-  .row { display: grid; grid-template-columns: 46px 1fr auto; gap: 10px; align-items: center;
+  .row { display: grid; grid-template-columns: 46px 1fr; gap: 10px; align-items: start;
     padding: 8px 16px; border-top: 1px solid var(--divider-color); }
+  .row .time { line-height: 20px; }
+  .hero { position: relative; display: block; width: 100%; max-width: 520px; aspect-ratio: 16 / 9;
+    margin: 6px 0 4px; border: 0; padding: 0; border-radius: 10px; overflow: hidden; cursor: pointer;
+    background: var(--secondary-background-color); }
+  .hero img, .hero video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .hero ha-icon { position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; --mdc-icon-size: 44px;
+    color: #fff; filter: drop-shadow(0 0 4px rgba(0,0,0,.7)); transition: opacity .2s; }
+  .hero.playing ha-icon { opacity: 0; }
   .day + .row { border-top: 0; }
   .time { font-size: 13px; font-weight: 600; color: var(--secondary-text-color); }
   .what { min-width: 0; }
@@ -230,6 +245,8 @@ class PetkitCard extends HTMLElement {
     document.removeEventListener('scroll', this._onScroll, { capture: true });
     window.removeEventListener('resize', this._place);
     if (this._ro) this._ro.disconnect();
+    if (this._io) this._io.disconnect();
+    clearTimeout(this._playTimer);
     if (this._portal) this._portal.remove();
   }
 
@@ -373,6 +390,7 @@ class PetkitCard extends HTMLElement {
     }
     this._root.innerHTML = html;
     this._loadThumbs();
+    this._watchVideos();
   }
 
   _setPills(html) {
@@ -392,8 +410,6 @@ class PetkitCard extends HTMLElement {
   _row(s) {
     const by = s.by === 'weight' ? 'by weight' : s.by === 'manual' ? 'corrected' : '';
     const pet = s.pet ? `<b>${esc(s.pet)}</b>${by ? `<span class="tag">${by}</span>` : ''}` : '';
-    // The card's own media is one tile: its photo, opening its recordings.
-    const thumb = s.m ? this._tile(s.m, 'video', !s.m.still) : '<span></span>';
     const steps = (s.steps || [])
       .map(
         st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
@@ -404,10 +420,30 @@ class PetkitCard extends HTMLElement {
       <div class="time">${esc(this._time(s.ts))}</div>
       <div class="what">
         <div class="head ${s.kind === 'error' ? 'kind-error' : ''}"><ha-icon icon="${esc(s.icon)}"></ha-icon>${esc(s.tag)}${pet}</div>
+        ${s.m ? this._hero(s.m) : ''}
         <div class="sub">${esc(s.title)}</div>
       </div>
-      ${thumb}
     </div>${steps ? `<div class="steps">${steps}</div>` : ''}`;
+  }
+
+  /** The card's own media, full width under its first line: the Highlight,
+   * muted and looping, started by `_autoplay` once the list sits still, over
+   * the event photo until then. A tap opens the Timelapse and Playback. */
+  _hero(m) {
+    const ref = this._refs.push(m) - 1;
+    let face = '';
+    if (m.clip) {
+      // With a photo to show, nothing is fetched until it plays.
+      const poster = m.still ? ` data-poster="${esc(m.still)}"` : '';
+      const preload = m.still ? 'none' : 'metadata';
+      face = `<video class="auto" data-path="${esc(m.clip)}"${poster} muted loop playsinline preload="${preload}"></video>`;
+    } else if (m.still) {
+      face = `<img data-path="${esc(m.still)}" alt="">`;
+    } else if (m.lapse || m.full) {
+      face = `<video data-path="${esc(m.lapse || m.full)}" muted preload="metadata" playsinline></video>`;
+    }
+    const play = hasVideo(m) ? '<ha-icon icon="mdi:play-circle"></ha-icon>' : '';
+    return `<button class="hero" data-media="${ref}" data-mode="video" aria-label="Open recording">${face}${play}</button>`;
   }
 
   // A cleaning step, like the panel: its recording, and its waste photos as a
@@ -415,7 +451,7 @@ class PetkitCard extends HTMLElement {
   _stepTiles(m) {
     let html = '';
     const ownStill = m.still && !(m.waste || []).includes(m.still);
-    if (VIDEO_TABS.some(([k]) => m[k]) || m.wait) html += this._tile(m, 'video', !ownStill);
+    if (hasVideo(m)) html += this._tile(m, 'video', !ownStill);
     else if (ownStill) html += this._tile(m, 'video');
     for (const [key, cap] of [
       ['waste', 'Check waste'],
@@ -434,7 +470,7 @@ class PetkitCard extends HTMLElement {
     const ref = this._refs.push(m) - 1;
     const gallery = mode !== 'video';
     const still = gallery ? m[mode][0] : m.still;
-    const video = VIDEO_TABS.map(([k]) => m[k]).find(Boolean);
+    const video = m.clip || m.lapse || m.full;
     let face = '';
     if (frame && video)
       face = `<video data-path="${esc(video)}" muted preload="metadata" playsinline></video>`;
@@ -490,6 +526,7 @@ class PetkitCard extends HTMLElement {
   }
 
   _onScroll(e) {
+    this._queueAutoplay();
     const t = e && e.target;
     const y = t && t !== document && typeof t.scrollTop === 'number' ? t.scrollTop : window.scrollY;
     const dy = y - this._lastY;
@@ -535,6 +572,7 @@ class PetkitCard extends HTMLElement {
     } else if (d.close) {
       this._viewer = null;
       this._portal.shadowRoot.querySelector('.viewer-slot').innerHTML = '';
+      this._queueAutoplay();
     }
   }
 
@@ -577,14 +615,15 @@ class PetkitCard extends HTMLElement {
 
   // --- the media viewer ------------------------------------------------------
   //
-  // Like the panel's: a recording opens on its Highlight, with tabs for the
-  // full Playback and the Timelapse; a gallery (waste/health photos) pages
-  // through its photos. A Playback that is still being stitched is shown as
-  // a disabled tab rather than offered as a 4-second fragment.
+  // A recording opens on its Timelapse, with a tab for the full Playback; a
+  // gallery (waste/health photos) pages through its photos. A Playback that is
+  // still being stitched is shown as a disabled tab rather than offered as a
+  // 4-second fragment. A card with only a Highlight opens that, without tabs.
 
   _open(m, mode) {
-    const tab = VIDEO_TABS.map(([k]) => k).find(k => m[k]) || null;
+    const tab = VIDEO_TABS.map(([k]) => k).find(k => m[k]) || (m.clip ? 'clip' : null);
     this._viewer = { m, mode, tab, i: 0 };
+    this._autoplay(); // pauses the list behind it
     this._renderViewer();
   }
 
@@ -661,12 +700,65 @@ class PetkitCard extends HTMLElement {
       // missing file (or a media folder HA cannot see) hides the photo
       // rather than showing a broken-image icon.
       el.addEventListener('error', () => el.remove(), { once: true });
+      const auto = el.classList.contains('auto');
+      if (el.dataset.poster) this._resolve(el.dataset.poster).then(url => url && (el.poster = url));
       this._resolve(el.dataset.path).then(url => {
         if (!url) return el.remove();
+        if (auto) {
+          el.src = url;
+          this._queueAutoplay();
+          return;
+        }
         // A recording's tile shows a frame from half a second in, which is
         // what the panel's server-side thumbnail is too.
         el.src = el.tagName === 'VIDEO' ? `${url}#t=0.5` : url;
       });
+    }
+  }
+
+  // --- inline highlights ---------------------------------------------------
+  //
+  // One highlight plays at a time: the first one mostly on screen, and only
+  // once the list has stopped scrolling for AUTOPLAY_DELAY_MS, so flicking
+  // through the list does not start (and download) every clip on the way.
+
+  _watchVideos() {
+    if (this._io) this._io.disconnect();
+    this._visible = new Set();
+    this._io = new IntersectionObserver(
+      entries => {
+        for (const en of entries) {
+          if (en.isIntersecting) this._visible.add(en.target);
+          else {
+            this._visible.delete(en.target);
+            en.target.pause();
+          }
+        }
+        this._queueAutoplay();
+      },
+      { threshold: 0.6 },
+    );
+    for (const v of this._root.querySelectorAll('video.auto')) {
+      const hero = v.parentElement;
+      v.addEventListener('playing', () => hero.classList.add('playing'));
+      v.addEventListener('pause', () => hero.classList.remove('playing'));
+      this._io.observe(v);
+    }
+  }
+
+  _queueAutoplay() {
+    clearTimeout(this._playTimer);
+    this._playTimer = setTimeout(() => this._autoplay(), AUTOPLAY_DELAY_MS);
+  }
+
+  _autoplay() {
+    if (!this._root) return;
+    const videos = [...this._root.querySelectorAll('video.auto')];
+    const pick = this._viewer ? null : videos.find(v => this._visible.has(v) && v.src);
+    for (const v of videos) {
+      if (v === pick) {
+        if (v.paused) v.play().catch(() => {}); // a browser may refuse; the photo stays
+      } else if (!v.paused) v.pause();
     }
   }
 
