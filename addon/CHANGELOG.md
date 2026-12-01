@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **"Bags Left" on the Purobot Ultra is now "Bags Used".** `packageCount` went
+  up by one after a Pack on a live T6, so it counts bags used. The entity id
+  stays; only its name changes.
 - **`petkit-card`, a PetKit-app-style device card for Home Assistant**
   (`lovelace/petkit-card.js`, no build step, no dependencies). Live camera,
   status banners, today's visit count and average duration, the Timeline with

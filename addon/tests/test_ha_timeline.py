@@ -176,6 +176,9 @@ async def test_a_burst_of_reports_rebuilds_the_timeline_once(pet_registry, event
 
     for i in range(4):
         await pet_registry.record(_report(f"b:{i}", ts=T0 + i, related="b"))
+    # Back to back, as the reports of one visit and its media land: every
+    # call while one rebuild is pending joins it.
+    for _ in range(4):
         pub.schedule_timeline(DEV, delay=0.01)
     await pub._timeline_tasks[DEV]
 

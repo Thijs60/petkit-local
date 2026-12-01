@@ -121,7 +121,8 @@ PASSTHROUGH_ATTESTED = {
     "baggingState": "T6 capture 2026-08-11: 3475 posts, values -1 (3315) / 1 (160)",
     "sealDoorState": "T6 capture 2026-08-11: 3475 posts, values 0 / 1 (179)",
     "boxStoreState": "T6 capture 2026-08-11: 3475 posts, values 0 (3470) / 2 (5)",
-    "packageCount": "T6 capture 2026-08-11: 3475 posts, values 10 and 9",
+    "packageCount": "T6 capture 2026-08-11: 3475 posts, values 10 and 9; bags used, "
+                    "+1 per Pack on a live T6 2026-12-01",
     # In real T5 `ctrl`, and in all 1254 captured litter snapshots.
     "sprayState": "T5 ctrl string table; 1254/1254 captured snapshots",
     "boxState": "T5 ctrl string table; 1254/1254 captured snapshots",

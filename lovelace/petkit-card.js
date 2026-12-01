@@ -26,7 +26,7 @@
  *   more: [deodorize, level_litter, reset, pause, resume]
  */
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -538,6 +538,10 @@ class PetkitCard extends HTMLElement {
 
   _loadThumbs() {
     for (const img of this._root.querySelectorAll('img[data-path]')) {
+      // A signed URL is no proof the file is there: HA signs any path. A
+      // missing file (or a media folder HA cannot see) hides the photo
+      // rather than showing a broken-image icon.
+      img.addEventListener('error', () => img.remove(), { once: true });
       this._resolve(img.dataset.path).then(url => {
         if (url) img.src = url;
         else img.remove();

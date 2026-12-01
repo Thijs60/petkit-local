@@ -190,7 +190,13 @@ LITTER_PACKAGING_SENSORS = [
     EntityDef(component="sensor", key="box_store_state", name="Bin Store State",
               value_path="state.boxStoreState", icon="mdi:archive",
               entity_category="diagnostic"),
-    EntityDef(component="sensor", key="package_count", name="Bags Left",
+    # A count of bags USED, not left: on a live T6 (2026-12-01) it went UP by
+    # one after a Pack. It was published as "Bags Left", a guess from the
+    # field name. The key stays, because entity keys are user state; HA keeps
+    # the entity id it already has and only the name changes. What resets it
+    # (a new cartridge?) and the cartridge's size are unknown, so nothing
+    # "left" can be derived from it.
+    EntityDef(component="sensor", key="package_count", name="Bags Used",
               value_path="state.packageCount", icon="mdi:counter"),
 ]
 
