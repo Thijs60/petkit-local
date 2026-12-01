@@ -23,12 +23,14 @@ from petkit_local.ha.commands import (
     ALL_ACTIONS, PROPERTY_SET_SUFFIX, Refused, handle_ha_command,
     make_mqtt_property_set,
 )
+from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
 from petkit_local.media.go2rtc import stream_urls_with_rtsp
 from petkit_local.mqtt.broker import delivery_view
 from petkit_local.utils.coerce import to_float
 from petkit_local.utils.timeutil import offset_hours_for_locale
 from petkit_local.utils.const import device_display_name
 from petkit_local.utils.dicts import dig_path
+from petkit_local.utils.device_tools import PKPTZ, tool_url
 from petkit_local.web.api._common import (
     _deliver, _device_log_reason, _device_or_404, _json_body,
 )
@@ -261,6 +263,16 @@ async def api_device_detail(request: web.Request) -> web.Response:
     return web.json_response(detail)
 
 
+async def _deliver_all(hub: Any, bridge: Any, d: Device, commands: list,
+                       transport: str) -> web.Response:
+    """Several writes for one change (`ha/commands.py::privacy_commands`), in
+    order; answers with the last one's delivery."""
+    response = web.json_response({"ok": True, "delivered": "local"})
+    for suffix, envelope in commands:
+        response = await _deliver(hub, bridge, d, suffix, envelope, transport)
+    return response
+
+
 async def api_send_command(request: web.Request) -> web.Response:
     """Send one command to a device.
 
@@ -289,6 +301,17 @@ async def api_send_command(request: web.Request) -> web.Response:
     action = body.get("action")
     entity_key = body.get("entity")
 
+    if action in PTZ_BUTTONS:
+        # Not a device command: a shell line that runs the pan helper on the
+        # box (`ha/ptz.py`), the same as the button in Home Assistant.
+        helper = tool_url(request.app["cfg"].get("api_url", ""), PKPTZ)
+        try:
+            how = await send_pan(d, action, helper, bridge)
+        except Refused as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        hub.record_command(d.petkit_id, how, action)
+        return web.json_response({"ok": True, "delivered": how, "action": action})
+
     if action:
         fn = ALL_ACTIONS.get(action)
         if not fn:
@@ -315,6 +338,8 @@ async def api_send_command(request: web.Request) -> web.Response:
             if result is None:
                 hub.record_command(d.petkit_id, "local", action)
                 return web.json_response({"ok": True, "delivered": "local", "action": action})
+            if isinstance(result, list):
+                return await _deliver_all(hub, bridge, d, result, transport)
             suffix, envelope = result
     elif entity_key is not None:
         # Route through the same handler as HA so coercion (switch/number/select
@@ -332,6 +357,8 @@ async def api_send_command(request: web.Request) -> web.Response:
         if result is None:
             hub.record_command(d.petkit_id, "local", f"{ent.key}={body.get('value')}")
             return web.json_response({"ok": True, "delivered": "local", "entity": ent.key})
+        if isinstance(result, list):
+            return await _deliver_all(hub, bridge, d, result, transport)
         suffix, envelope = result
     else:
         suffix = body.get("suffix")

@@ -68,7 +68,35 @@ SURPLUS_CONTROL_TO_STANDARD = {30: 1, 60: 2, 80: 3}
 #: what PetKit's app sends for its own default manual feed on a Dual-Hopper,
 #: captured through proxy mode in issue #2 as
 #: `{"amount1": 1, "amount2": 1, "id": "r_20260801_72849_72849-1"}`.
-LOCAL_DEFAULTS: dict[str, Any] = {"feedAmount1": 1, "feedAmount2": 1}
+LOCAL_DEFAULTS: dict[str, Any] = {"feedAmount1": 1, "feedAmount2": 1, "privacyMode": 0}
+
+
+def privacy_commands(on: bool) -> list[Command]:
+    """The Purobot Ultra's Privacy mode: the firmware's "user home mode".
+
+    Read from `ctrl` (fw 951, `parse_recv_property_set_normal`): `homeMode`
+    switches it, and turning it on turns the camera inward only when
+    `cameraInward` is already 1 (`pk_user_home_mode_set_mode_on` ->
+    `pk_motor_set_user_home_mode_inside_lock`). The handler reads `homeMode`
+    FIRST and acts on it at once, before it gets to `cameraInward` in the same
+    message, so the two travel as two writes in that order: put in one message,
+    the very first switch-on would not turn the camera. Off is `homeMode: 0`,
+    which turns it back out (`..._outside_unlock`); `cameraInward` is the
+    app's own preference and stays as it is.
+
+    Not written: `noSound` and `cameraOff`. `noSound` only lowers the mic gain
+    in `media` (`IMP_AI_SetVol`), which keeps recording, so the local stream's
+    audio does not stop either way; `cameraOff` is a separate app option.
+    """
+    if on:
+        first = make_mqtt_property_set({"cameraInward": 1})
+        second = make_mqtt_property_set({"homeMode": 1})
+        # Built in the same second, so the same id. Kept distinct: `ctrl` has
+        # a "This Topic msg is cache Msg" path, and a repeated id is exactly
+        # what a cache would drop.
+        second["id"] = str((int(first["id"]) + 1) % 2**31)
+        return [(PROPERTY_SET_SUFFIX, first), (PROPERTY_SET_SUFFIX, second)]
+    return [(PROPERTY_SET_SUFFIX, make_mqtt_property_set({"homeMode": 0}))]
 
 
 def _envelope(method: str, params: dict, ms_id: bool = False) -> dict[str, Any]:
@@ -490,7 +518,8 @@ def _bounds_text(entity: EntityDef) -> str:
     return f"at most {entity.max_value}"
 
 
-def handle_ha_command(device: Device, entity: EntityDef, payload: str) -> Command | None:
+def handle_ha_command(device: Device, entity: EntityDef,
+                      payload: str) -> Command | list[Command] | None:
     """Route one HA command for `entity`, mutating `device` where it applies.
 
     Settings writes are applied to `device.config` optimistically BEFORE the
@@ -499,8 +528,9 @@ def handle_ha_command(device: Device, entity: EntityDef, payload: str) -> Comman
     overwrites it either way.
 
     Returns:
-        ``(service_suffix, envelope)`` for the caller to deliver to the device,
-        or None when nothing needs to be sent — because the command was handled
+        ``(service_suffix, envelope)`` for the caller to deliver to the device
+        (a list of them, in order, where one change takes several writes), or
+        None when nothing needs to be sent — because the command was handled
         entirely locally (capability toggles, schedule text) or because it
         could not be routed at all (unknown action, uncoercible payload, an
         entity with no settings field). Both are logged; neither raises.
@@ -583,6 +613,14 @@ def handle_ha_command(device: Device, entity: EntityDef, payload: str) -> Comman
     if not field:
         log.warning("Entity '%s' has no settings field (value_path=%r)", entity.key, entity.value_path)
         return None
+
+    if entity.key == "privacy_mode":
+        # Remembered locally like any `local.` control (the box reports no
+        # such field back), but unlike them it is also sent.
+        on = bool(_coerce_switch(payload))
+        device.config.setdefault("local", {})[field] = int(on)
+        log.info("Privacy mode %s for device %d", "on" if on else "off", device.petkit_id)
+        return privacy_commands(on)
 
     if entity.value_path.startswith(LOCAL_VALUE_PREFIX):
         value = _coerce_number(payload) if comp != "switch" else _coerce_switch(payload)

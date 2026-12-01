@@ -485,20 +485,3 @@ def test_the_litter_type_seed_is_gone():
     idx = _settable_index(dev)
     _, payload = handle_ha_command(dev, idx["sand_type"], "mixed")
     assert payload["params"] == {"sandType": 3}
-
-
-def test_t6_camera_position_is_written_as_a_setting():
-    """EXPERIMENTAL (see LITTER_T6_SELECTS): the T6 reports `cameraPosition`,
-    and the guess is that it is written like any other setting."""
-    d = Device(device_type="t6", petkit_id=1, serial_number="SN")
-    d.config.setdefault("settings", defaults.default_settings(d))
-    idx = _settable_index(d)
-    _, payload = handle_ha_command(d, idx["camera_position"], "position 3")
-    assert payload["method"] == "thing.service.property.set"
-    assert payload["params"] == {"cameraPosition": 3}
-
-
-def test_only_the_t6_gets_the_camera_position_guess():
-    for device_type in ("t5", "t4"):
-        d = Device(device_type=device_type, petkit_id=1, serial_number="SN")
-        assert "camera_position" not in {e.key for e in get_entities_for_device(d)}

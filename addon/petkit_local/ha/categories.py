@@ -26,7 +26,7 @@ from petkit_local.ha.discovery import EntityDef
 from petkit_local.ha.entities.buttons import (
     FEEDER_BUTTONS, FEEDER_CAMERA_BUTTONS, FEEDER_DUAL_BUTTONS,
     FOUNTAIN_BUTTONS, FOUNTAIN_W7H_BUTTONS,
-    LITTER_BUTTONS, LITTER_CAMERA_BUTTONS, LITTER_T6_BUTTONS,
+    LITTER_BUTTONS, LITTER_CAMERA_BUTTONS, LITTER_T6_BUTTONS, LITTER_T6_PTZ_BUTTONS,
 )
 from petkit_local.ha.entities.camera import CAMERA_ENTITIES
 from petkit_local.ha.entities.events import (
@@ -38,7 +38,7 @@ from petkit_local.ha.entities.numbers import (
     LITTER_CAMERA_NUMBERS, LITTER_NUMBERS,
 )
 from petkit_local.ha.entities.selects import (
-    FEEDER_SELECTS, FOUNTAIN_SELECTS, FOUNTAIN_W7H_SELECTS, LITTER_SELECTS, LITTER_T6_SELECTS,
+    FEEDER_SELECTS, FOUNTAIN_SELECTS, FOUNTAIN_W7H_SELECTS, LITTER_SELECTS, RETIRED_T6_SELECTS,
 )
 from petkit_local.ha.entities.sensors import (
     FEEDER_BINARY_SENSORS, FEEDER_DUAL_HOPPER_SENSORS, FEEDER_NEXT_GEN_HALL_SENSORS,
@@ -47,14 +47,14 @@ from petkit_local.ha.entities.sensors import (
     FOUNTAIN_W7H_BINARY_SENSORS, FOUNTAIN_W7H_HALL_SENSORS, FOUNTAIN_W7H_SENSORS,
     LITTER_BINARY_SENSORS, LITTER_CAMERA_HALL_SENSORS, LITTER_CAMERA_SENSORS,
     LITTER_PACKAGING_SENSORS,
-    LITTER_SENSORS,
+    LITTER_SENSORS, LITTER_T6_CAMERA_SENSORS,
     PURIFIER_BINARY_SENSORS, PURIFIER_SENSORS,
 )
 from petkit_local.ha.entities.switches import (
     CAPABILITY_SWITCHES,
     FEEDER_CAMERA_SWITCHES, FEEDER_SWITCHES,
     FOUNTAIN_SWITCHES, FOUNTAIN_W7H_CAMERA_SWITCHES, FOUNTAIN_W7H_SWITCHES,
-    LITTER_CAMERA_SWITCHES, LITTER_SWITCHES,
+    LITTER_CAMERA_SWITCHES, LITTER_SWITCHES, LITTER_T6_SWITCHES,
     PURIFIER_SWITCHES,
 )
 from petkit_local.ha.entities.text import FEEDER_SCHEDULE_TEXT, LITTER_SCHEDULE_TEXT
@@ -118,6 +118,16 @@ class CategorySpec:
     #: Entities every device of the category gets, appended after everything
     #: above so adding one never moves an existing entity.
     trailing_entities: tuple[EntityDef, ...] = ()
+    #: `(codename, entities)` once published and since withdrawn. Discovery
+    #: sends each an empty config so Home Assistant deletes it, instead of
+    #: keeping a control whose commands now land nowhere. Their keys stay
+    #: taken: a new entity reusing one would inherit the old one's history.
+    retired_entities: tuple[tuple[str, tuple[EntityDef, ...]], ...] = ()
+
+    def retired_for(self, device_type: str = "") -> list[EntityDef]:
+        """Withdrawn entities a device of `device_type` may still have in HA."""
+        codename = device_type.lower()
+        return [e for model, gone in self.retired_entities if model == codename for e in gone]
 
     def entities_for(self, has_camera: bool, device_type: str = "") -> list[EntityDef]:
         """HA entity definitions for one device, in discovery order.
@@ -192,7 +202,14 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         model_entities=(
             # The Purobot Ultra is the only litter box with a bagging
             # mechanism, and the only one that reports its state.
-            ("t6", (*LITTER_T6_BUTTONS, *LITTER_PACKAGING_SENSORS, *LITTER_T6_SELECTS)),
+            # The camera's privacy switch and pan buttons are this model's
+            # too: no other litter box has a camera motor.
+            ("t6", (*LITTER_T6_BUTTONS, *LITTER_PACKAGING_SENSORS,
+                    *LITTER_T6_SWITCHES, *LITTER_T6_PTZ_BUTTONS,
+                    *LITTER_T6_CAMERA_SENSORS)),
+        ),
+        retired_entities=(
+            ("t6", tuple(RETIRED_T6_SELECTS)),
         ),
         # The Purobot Ultra has no N50 cartridge, so the button that claims to
         # reset one cannot be right on this model — and it is not merely inert.
@@ -431,3 +448,9 @@ def get_mqtt_state_topics(device: Device) -> list[str]:
         return []
     return spec.state_topics_for(has_camera=device.is_camera,
                                  device_type=device.device_type)
+
+
+def get_retired_entities_for_device(device: Device) -> list[EntityDef]:
+    """Entities this device once published and must now withdraw from HA."""
+    spec = spec_for_device(device)
+    return spec.retired_for(device.device_type or "") if spec else []

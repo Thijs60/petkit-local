@@ -60,12 +60,13 @@ EXPECTED_ENTITY_COUNTS = {
     # their two times, volume, voice language, and the same two power buttons.
     # t6 +6 on 2026-08-12: the bagging mechanism it reports in every
     # property post and nothing here read. No other litter box has it.
-    # t6 +1 on 2026-12-01: the experimental Camera Position select
-    # (`selects.py::LITTER_T6_SELECTS`).
+    # t6 +1 on 2026-12-01: the experimental Camera Position select, then the
+    # same day -1 for it (retired: `selects.py::RETIRED_T6_SELECTS`) and +7
+    # for Privacy Mode, five camera pan buttons and the Camera Pan Zone sensor.
     #
     # Every litter box, feeder and fountain +1 on 2026-12-01: the Timeline
     # sensor (`ha/timeline.py`), appended last. The BLE-only K2/K3 get none.
-    "t3": 47, "t4": 47, "t5": 83, "t6": 91, "t7": 83,
+    "t3": 47, "t4": 47, "t5": 83, "t6": 97, "t7": 83,
     "feeder": 26, "feedermini": 26, "d3": 26, "d4": 26, "d4s": 26,
     # 2026-08-12: replaced `enable_feed_video` button with individual switches
     # (feed_picture, eat_video, voice_prompt, voice_disturb_mode, disturb_mode)

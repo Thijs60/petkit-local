@@ -30,13 +30,16 @@ from typing import TYPE_CHECKING, Any
 from petkit_local.devices import defaults
 from petkit_local.devices.base import Device
 from petkit_local.devices.registry import DeviceRegistry
-from petkit_local.ha.categories import get_entities_for_device
+from petkit_local.ha.categories import (
+    get_entities_for_device, get_retired_entities_for_device,
+)
 from petkit_local.ha.command_router import CommandRouter
 from petkit_local.ha.entities.ble import get_ble_entities
 from petkit_local.ha.entities.pet import PET_SENSORS
 from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
 from petkit_local.ha.timeline import build_timeline
 from petkit_local.utils.coerce import to_int
+from petkit_local.utils.device_tools import PKPTZ, tool_url
 from petkit_local.events.sessions import group_sessions
 from petkit_local.devices.state_parsers import apply_consumable_state
 from petkit_local.ha.commands import LOCAL_DEFAULTS
@@ -127,11 +130,19 @@ class HAPublisher:
         self._password = config.get("ha_mqtt_pass", "")
         self._prefix = config.get("ha_discovery_prefix", "homeassistant")
         self._media_root = config.get("media_root", "/media/petkit")
+        #: The device API's own address, for the helpers a device fetches from
+        #: it (`utils/device_tools.py`).
+        self._api_url = config.get("api_url", "")
         self._client = None
         self._connected = False
         self._commands = CommandRouter(self, registry, ble_registry)
         #: Pending debounced Timeline rebuilds, by device id.
         self._timeline_tasks: dict[int, asyncio.Task] = {}
+
+    @property
+    def ptz_helper_url(self) -> str | None:
+        """Where a Purobot Ultra fetches the camera-pan helper (`ha/ptz.py`)."""
+        return tool_url(self._api_url, PKPTZ)
 
     @property
     def connected(self) -> bool:
@@ -325,6 +336,11 @@ class HAPublisher:
                 state_topic=state_topic,
             )
             await self._emit(topic, json.dumps(payload), retain=True)
+
+        # An empty retained config is how HA is told an entity is gone.
+        for entity in get_retired_entities_for_device(device):
+            await self._emit(discovery_topic(entity, device.petkit_id, self._prefix), "",
+                             retain=True)
 
         log.info("Published %d discovery configs for %s (id=%d)", len(entities), device.device_type, device.petkit_id)
 

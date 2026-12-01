@@ -314,3 +314,14 @@ PURIFIER_SWITCHES = [
     EntityDef(component="switch", key="sound", name="Sound",
               value_path="settings.sound", icon="mdi:volume-high"),
 ]
+
+
+#: Purobot Ultra privacy: the app's Privacy mode, which turns the camera to
+#: face inward. On the wire it is the firmware's "user home mode"
+#: (`ha/commands.py::privacy_commands`). The box does not report it back, so
+#: the switch shows what was last asked from here; turning it on in PetKit's
+#: app is not seen. Its `local.` path keeps it out of `dev_device_info`.
+LITTER_T6_SWITCHES = [
+    EntityDef(component="switch", key="privacy_mode", name="Privacy Mode",
+              value_path="local.privacyMode", icon="mdi:eye-off"),
+]

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Pan the Purobot Ultra's camera from Home Assistant.** Pan Camera
+  Left/Right (about 36 degrees), Nudge Camera Left/Right (about 5 degrees) and
+  Turn Camera Around (180 degrees). PetKit's app does this only from its live
+  view, over Agora, and nothing of it crosses MQTT; on the box `agora` passes
+  it to `ctrl` as message `0x1004` on `/msg_dispatch_2` (read from firmware
+  951). With Local Camera Streaming there is no `agora`, so a 57 KB static
+  helper (`web/static/bin/pkptz.c`) sends that same message: a press is one
+  `run_cmd` that fetches it into `/tmp` from `GET /tools/pkptz-mipsel` on the
+  device API's host when this boot has not yet, then runs it. `ctrl` keeps its
+  own limits and refuses while the motor is busy or privacy is on. Which way
+  is "left" is a guess until tried. A Camera Pan Zone sensor shows the box's
+  own `cameraPosition` (0/1/2, a third of the travel each).
+- **Privacy Mode switch on the Purobot Ultra.** The app's Privacy mode, which
+  turns the camera inward: the firmware's user home mode, written as
+  `property.set {"cameraInward": 1}` then `{"homeMode": 1}` (two writes,
+  because `ctrl` acts on `homeMode` before it reads `cameraInward`), and
+  `{"homeMode": 0}` to undo it. The box does not report it back, so the switch
+  shows what was last set from here. It does not silence the local stream:
+  the firmware only lowers the mic gain and keeps recording.
+- **Camera Position select removed.** `cameraPosition` is a reading, not a
+  setting: the box derives it from the motor's position and no set handler
+  reads it, which is why writing it never moved anything. Discovery now
+  withdraws the entity from Home Assistant.
 - **A Timeline card says "waste", not "waste 10 g".** `shit_weight` reads 10
   on every visit of a T6, whatever was left, so the number told nothing. It
   stays in the card's Debug info.
@@ -54,10 +77,6 @@
   panel. It reads its own retained topic, `petkit-local/{id}/timeline`, rebuilt
   a few seconds after a burst of events or media and on every HA connect, and
   is capped well below HA's 16 KiB attribute limit.
-- **Camera Position on the Purobot Ultra (experimental).** A select that writes
-  `cameraPosition` with `property.set`, like any other setting. The T6 reports
-  the field (value 2 seen); the values offered (1-3) and the number encoding
-  are a guess, confirmed or refuted by the value the box reports back.
 - **Pack Waste no longer freezes a Purobot Ultra (attempt).** After a remote
   Pack the T6 asks `dev_control_ready?ready=1&control=8`; that request had no
   handler, and on the catch-all's empty answer the box froze and dropped MQTT.

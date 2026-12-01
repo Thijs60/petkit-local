@@ -59,6 +59,23 @@ LITTER_T6_BUTTONS = [
               icon="mdi:door-open"),
 ]
 
+#: Purobot Ultra camera pan (`ha/ptz.py`). Not sent as a device command: each
+#: press runs a small helper on the box that asks `ctrl` to move the camera
+#: exactly as the PetKit app's live view does. Left/right is a guess until
+#: tried on hardware; if it is backwards the fix is in `ha/ptz.py`, not here.
+LITTER_T6_PTZ_BUTTONS = [
+    EntityDef(component="button", key="camera_pan_left", name="Pan Camera Left",
+              icon="mdi:arrow-left-bold"),
+    EntityDef(component="button", key="camera_pan_right", name="Pan Camera Right",
+              icon="mdi:arrow-right-bold"),
+    EntityDef(component="button", key="camera_nudge_left", name="Nudge Camera Left",
+              icon="mdi:chevron-left"),
+    EntityDef(component="button", key="camera_nudge_right", name="Nudge Camera Right",
+              icon="mdi:chevron-right"),
+    EntityDef(component="button", key="camera_turn_around", name="Turn Camera Around",
+              icon="mdi:camera-flip"),
+]
+
 FEEDER_BUTTONS = [
     EntityDef(component="button", key="feed", name="Feed", icon="mdi:food"),
     EntityDef(component="button", key="reset_desiccant", name="Reset Desiccant", icon="mdi:restart"),

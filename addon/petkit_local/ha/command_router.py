@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterable, Iterable
 
 from petkit_local.devices.ble import ble_command_for
 from petkit_local.ha.commands import Refused, handle_ha_command
+from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
 from petkit_local.ha.timeline import PET_COMMAND
 from petkit_local.utils.coerce import to_int
 from petkit_local.utils.logtext import excerpt
@@ -249,6 +250,14 @@ class CommandRouter:
         log.info("HA command %s=%s for device %d", suffix,
                  excerpt(payload, PAYLOAD_LOG_CHARS), device_id)
 
+        if entity.component == "button" and entity.key in PTZ_BUTTONS:
+            try:
+                await send_pan(device, entity.key, self._publisher.ptz_helper_url,
+                               self._command_sink)
+            except Refused as exc:
+                log.warning("Not panning device %d: %s", device_id, exc)
+            return
+
         try:
             result = handle_ha_command(device, entity, payload)
         except Refused as exc:
@@ -259,9 +268,11 @@ class CommandRouter:
             return
 
         # Deliver to the device: real-time over MQTT if the device has an active
-        # MQTT session, else queue for the next HTTP heartbeat poll.
-        if result:
-            service_suffix, mqtt_payload = result
+        # MQTT session, else queue for the next HTTP heartbeat poll. Several
+        # commands go out in order (`privacy_commands`).
+        for service_suffix, mqtt_payload in ([] if not result
+                                             else result if isinstance(result, list)
+                                             else [result]):
             device_on_mqtt = self._command_sink is not None and device.mqtt_connected
             if device_on_mqtt:
                 try:

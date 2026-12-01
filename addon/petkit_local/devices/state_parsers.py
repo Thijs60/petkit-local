@@ -415,6 +415,11 @@ def _parse_litter_camera(body: dict[str, Any]) -> dict[str, Any]:
         # invented. `ha/entities/sensors.py` publishes them for `t6` only.
         "packageState", "packState", "baggingState",
         "sealDoorState", "boxStoreState", "packageCount",
+        # Where the T6 camera points: 0/1/2, a third of its 180 degrees each,
+        # from the motor's step count (fw 951 `pk_motor_curr_location`). A
+        # STATE field: no set handler reads it, which is why the Camera
+        # Position select that wrote it never moved anything.
+        "cameraPosition",
         # The raw reset stamps, not just the countdowns derived from them:
         # `to_device_info` echoes `sprayResetTime` straight back to the device,
         # and `apply_consumable_state` needs to see what the box reported to

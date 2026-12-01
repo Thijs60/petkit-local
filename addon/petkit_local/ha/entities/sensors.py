@@ -174,6 +174,18 @@ LITTER_CAMERA_HALL_SENSORS = [
 #: 0/1 (`sealDoorState`) and 0/2 (`boxStoreState`), and nothing names what any
 #: of them mean — a label here would be invented, which is the failure mode
 #: this whole file is arranged to avoid.
+#: Where the Purobot Ultra's camera points, as the box itself reports it in
+#: every status report: 0, 1 or 2, one third of its 180 degrees each (motor
+#: steps <833, <1667, <=2500; -1 on a motor fault). Read from firmware 951
+#: `pk_motor_curr_location`. Which end is which physically is not confirmed,
+#: hence a number and not a word. Coarse on purpose: a 5 degree nudge rarely
+#: changes it, and it updates with the next report (about a minute).
+LITTER_T6_CAMERA_SENSORS = [
+    EntityDef(component="sensor", key="camera_pan_zone", name="Camera Pan Zone",
+              value_path="state.cameraPosition", icon="mdi:camera-control",
+              entity_category="diagnostic"),
+]
+
 LITTER_PACKAGING_SENSORS = [
     EntityDef(component="sensor", key="garbage_bag_state", name="Bag State",
               value_path="state.packageState", icon="mdi:trash-can-outline",

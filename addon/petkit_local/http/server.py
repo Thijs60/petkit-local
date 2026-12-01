@@ -61,6 +61,7 @@ from petkit_local.http.handlers.stubs import (
     handle_attire_over,
 )
 from petkit_local.patchers.common import STAGE_DIR
+from petkit_local.utils.device_tools import TOOLS_PATH, tool_path
 from petkit_local.utils.paths import UnsafePathError, safe_join
 
 if TYPE_CHECKING:
@@ -152,6 +153,7 @@ def create_app(registry: DeviceRegistry, config: dict) -> web.Application:
     app.on_cleanup.append(_drain_media_tasks)
 
     app.router.add_route("*", "/patcher/download/{device_id}/{filename}", handle_patcher_download)
+    app.router.add_route("GET", TOOLS_PATH + "/{filename}", handle_device_tool)
     app.router.add_route("*", "/faces/{filename}", handle_faces)
     app.router.add_route("*", "/", handle_index)
     app.router.add_route("*", "/{path:.*}", handle_catchall)
@@ -176,6 +178,19 @@ async def handle_patcher_download(request: web.Request) -> web.Response:
         return web.Response(status=400, text="bad filename")
 
     if not os.path.isfile(path):
+        return web.Response(status=404, text="not found")
+    return web.FileResponse(path)
+
+
+async def handle_device_tool(request: web.Request) -> web.Response:
+    """Serve a helper a device runs from RAM (`utils/device_tools.py`).
+
+    Only the whitelisted file names, never a path. Anything else is the plain
+    404 a browser would get: this answers `wget`, not firmware, so the
+    never-404-a-device rule (`handle_catchall`) is not at stake.
+    """
+    path = tool_path(request.match_info["filename"])
+    if path is None:
         return web.Response(status=404, text="not found")
     return web.FileResponse(path)
 

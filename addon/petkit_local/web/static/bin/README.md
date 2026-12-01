@@ -97,3 +97,27 @@ Fallback paths only — the patcher starts dropbear with
 Dropbear's licence requires its copyright notice to accompany binary
 redistributions, which is what `LICENSE.dropbear` is doing here. It is
 unaffected by this project's own GPL-3.0 licence.
+
+## `pkptz-mipsel`
+
+Pans a Purobot Ultra's (T6) camera from a shell on the box (`ha/ptz.py`,
+source [`pkptz.c`](pkptz.c)). Not installed: the box fetches it into `/tmp`
+from `GET /tools/pkptz-mipsel` on the device API's host the first time a pan
+button is pressed after a boot, and runs it from there.
+
+It sends `ctrl` the message the PetKit app's live view sends through `agora`
+(firmware 951): msgdispatch id `0x1004` on the POSIX queue `/msg_dispatch_2`,
+frame `[u16 0x1004][u16 src][i32 type][i32 dir][i32 0]`, little-endian.
+`ctrl` applies its own checks and limits, exactly as for the app.
+
+| | |
+|---|---|
+| Target | `ELF 32-bit LSB executable, MIPS32 rel2, static` (musl, soft-float) |
+| Devices | T6 |
+| Size | 57,416 bytes |
+| SHA-256 | `a9ebff546ba9ded813f6d5164f671e7184e1d3fe378fe38c0659f76dd5e860cd` |
+| Compiler | Zig 0.17.1 (`zig cc -target mipsel-linux-musleabi -mcpu=mips32r2`) |
+
+Rebuild with [`build-pkptz.sh`](build-pkptz.sh); the build is reproducible
+(same SHA-256 on every run).
+
