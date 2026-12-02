@@ -28,9 +28,14 @@
  *   settings_path: /dashboard-petkit/litter-box-settings
  *   bar: [scoop, pack_waste, light]           # button keys or {entity, name, icon, confirm}
  *   more: [deodorize, level_litter, reset, pause, resume]
+ *   kind: feeder                              # litter (default) or feeder; a `petkit_d4…`
+ *                                             # prefix is a feeder without saying so
+ *
+ * A feeder gets its own numbers (feedings and pet visits today, not toileting),
+ * an "Eating" pill instead of "Cat inside", and feeder buttons by default.
  */
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -46,6 +51,41 @@ const BUTTONS = {
   open_sealed_door: { name: 'Open door', icon: 'mdi:door-open', confirm: true },
   power_on: { name: 'Power on', icon: 'mdi:power' },
   power_off: { name: 'Power off', icon: 'mdi:power-off', confirm: true },
+  // Feeder (YumShare). A feed is confirmed so a stray tap while scrolling
+  // does not drop food.
+  feed: { name: 'Feed', icon: 'mdi:food', confirm: true },
+  feed_hopper_1: { name: 'Hopper 1', icon: 'mdi:numeric-1-circle-outline', confirm: true },
+  feed_hopper_2: { name: 'Hopper 2', icon: 'mdi:numeric-2-circle-outline', confirm: true },
+  cancel_manual_feed: { name: 'Cancel feed', icon: 'mdi:cancel' },
+  food_replenished: { name: 'Food refilled', icon: 'mdi:basket-fill' },
+  reset_desiccant: { name: 'Reset desiccant', icon: 'mdi:water-off-outline', confirm: true },
+  play_sound: { name: 'Play sound', icon: 'mdi:volume-high' },
+};
+
+// Per device kind: default buttons, the "someone is here" sensor and its pill,
+// and the two numbers under the camera (read from the timeline's `today`).
+const KINDS = {
+  litter: {
+    bar: ['scoop', 'pack_waste', 'light'],
+    more: ['deodorize', 'level_litter', 'reset', 'pause', 'resume'],
+    presence: ['toilet_occupied', 'Cat inside'],
+    stats: today => [
+      [today.visits ?? 0, today.visits === 1 ? 'time' : 'times', 'Toileting today'],
+      [today.avg_duration ?? '–', 's', 'Avg duration'],
+    ],
+  },
+  feeder: {
+    bar: ['feed', 'feed_hopper_1', 'feed_hopper_2'],
+    more: ['cancel_manual_feed', 'food_replenished', 'reset_desiccant', 'play_sound'],
+    presence: ['eating', 'Eating'],
+    stats: today => {
+      const c = today.counts || {};
+      return [
+        [c.feeding ?? 0, c.feeding === 1 ? 'time' : 'times', 'Feedings today'],
+        [c.pet ?? 0, c.pet === 1 ? 'time' : 'times', 'Pet seen today'],
+      ];
+    },
+  },
 };
 
 const CHIPS = [
@@ -229,10 +269,13 @@ class PetkitCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || !config.prefix) throw new Error('petkit-card: `prefix` is required');
+    const kind = config.kind || (/^petkit_d4/.test(config.prefix) ? 'feeder' : 'litter');
+    if (!KINDS[kind]) throw new Error(`petkit-card: unknown kind "${kind}" (litter or feeder)`);
+    this._kind = KINDS[kind];
     this._config = {
       media_root: 'media-source://media_source/local/Petkit',
-      bar: ['scoop', 'pack_waste', 'light'],
-      more: ['deodorize', 'level_litter', 'reset', 'pause', 'resume'],
+      bar: this._kind.bar,
+      more: this._kind.more,
       ...config,
     };
     this._sig = null;
@@ -308,7 +351,7 @@ class PetkitCard extends HTMLElement {
     const ids = [
       this._id('sensor', 'timeline'),
       this._id('sensor', 'error'),
-      this._id('binary_sensor', 'toilet_occupied'),
+      this._id('binary_sensor', this._kind.presence[0]),
       ...[...this._config.bar, ...this._config.more].map(a => this._action(a).entity),
     ];
     const sig = ids.map(id => this._st(id)).concat([this._filter, this._hass.locale]);
@@ -338,9 +381,12 @@ class PetkitCard extends HTMLElement {
   }
 
   async _mountCamera() {
-    const cfg = this._config.camera
-      ? { type: 'picture-entity', entity: this._config.camera, camera_view: 'live' }
-      : { type: 'picture-entity', entity: this._id('image', 'last_snapshot') };
+    // A camera that does not exist (yet) falls back to the last snapshot rather
+    // than an "entity not available" box where the picture should be.
+    const cfg =
+      this._config.camera && this._st(this._config.camera)
+        ? { type: 'picture-entity', entity: this._config.camera, camera_view: 'live' }
+        : { type: 'picture-entity', entity: this._id('image', 'last_snapshot') };
     try {
       const helpers = await window.loadCardHelpers();
       const card = await helpers.createCardElement({
@@ -369,13 +415,15 @@ class PetkitCard extends HTMLElement {
     this._refs = [];
     const today = attrs.today || {};
     const err = this._st(this._id('sensor', 'error'));
-    const occupied = this._st(this._id('binary_sensor', 'toilet_occupied'));
+    const [presenceKey, presenceLabel] = this._kind.presence;
+    const occupied = this._st(this._id('binary_sensor', presenceKey));
 
     let html = '';
     // Pills on the camera, like the app's status under the title.
     let pills = '';
     if (this._offline()) pills += '<span class="pill">Offline</span>';
-    if (occupied && occupied.state === 'on') pills += '<span class="pill warn">Cat inside</span>';
+    if (occupied && occupied.state === 'on')
+      pills += `<span class="pill warn">${esc(presenceLabel)}</span>`;
     this._setPills(pills);
 
     if (this._offline()) {
@@ -383,11 +431,13 @@ class PetkitCard extends HTMLElement {
     }
     if (err && !BAD.includes(err.state)) html += this._banner('mdi:alert-circle', err.state, 'err');
 
-    const avg = today.avg_duration;
-    html += `<div class="stats">
-      <div class="stat"><b>${today.visits ?? 0}</b><small>${today.visits === 1 ? 'time' : 'times'}</small><div>Toileting today</div></div>
-      <div class="stat"><b>${avg == null ? '–' : avg}</b><small>s</small><div>Avg duration</div></div>
-    </div>`;
+    html += `<div class="stats">${this._kind
+      .stats(today)
+      .map(
+        ([value, unit, label]) =>
+          `<div class="stat"><b>${esc(value)}</b><small>${esc(unit)}</small><div>${esc(label)}</div></div>`,
+      )
+      .join('')}</div>`;
 
     // Chip counts come from the list itself, so a chip's number is what it shows.
     const counts = { all: sessions.length };

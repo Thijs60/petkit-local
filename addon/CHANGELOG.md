@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **petkit-card 1.4.0 works on a feeder.** With `kind: feeder`, or on its own
+  for a `petkit_d4…` prefix, the numbers under the camera are feedings and
+  pet sightings today instead of toileting, the pill reads "Eating" (from
+  `binary_sensor.<prefix>_eating`) instead of "Cat inside", and the default
+  buttons are Feed, Hopper 1 and Hopper 2, with Cancel feed, Food refilled,
+  Reset desiccant and Play sound under More. Feeds ask for a second tap. A
+  `camera:` that does not exist yet shows the last snapshot instead of an
+  error box.
 - **No N60 or deodorizer entities on the Purobot Ultra.** It has neither:
   firmware 951 parses no spray setting, reports no spray field, has no
   deodorizer screen or voice prompt, and its NFC reader is for the bag
