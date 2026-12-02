@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **No N60 or deodorizer entities on the Purobot Ultra.** It has neither:
+  firmware 951 parses no spray setting, reports no spray field, has no
+  deodorizer screen or voice prompt, and its NFC reader is for the bag
+  cartridge. The eight entities came with the T5's camera-litter bundle and
+  are now excluded and withdrawn from Home Assistant: N60 Spray Days Left,
+  N60 Deodorizer Present, Deodorization Running, Deodorize, Reset N60, and
+  Auto/Periodic/Deep Deodorizing. Reset N60 was not just dead: its
+  `start_action: 10` appears to turn this model's camera around.
 - **Pack Waste no longer waits for a double OK press on the box.** A T6
   holds a remote Dump Litter (`start_action` 1) and Pack (8) for confirmation
   on its own screen; the test is compiled into `ctrl` (fw 951) and no setting

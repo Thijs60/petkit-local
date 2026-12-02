@@ -71,6 +71,34 @@ from petkit_local.utils.const import (
 _COMMON_CAMERA_ENTITIES: tuple[EntityDef, ...] = (*CAMERA_ENTITIES, *CAPABILITY_SWITCHES)
 
 
+#: Everything about an N60 / deodorizer, which the Purobot Ultra does not have.
+#: Its entities came with the camera-litter bundle it shares with the T5, and
+#: firmware 951 settles it: `ctrl` parses none of the spray settings (no
+#: `autoSpray`, `fixedTimeSpray`, `deepSpray` string at all), the status report
+#: carries no spray field, its screen has no deodorizer picture and its voice
+#: no deodorizer prompt, and the only NFC cartridge it reads is the BAG
+#: cartridge (`pk_nfc_mg_update_dev_bag_info`). "N60 Deodorizer Present" read
+#: off for a whole week on a real box. Worse than dead: Reset N60 sends
+#: `start_action: 10`, which this firmware appears to spend on turning the
+#: camera around (`pk_motor_turn_rotaring_camera`; inferred, not tried), and
+#: Deodorize's `start_action: 2` has no confirmed meaning here either.
+T6_NO_DEODORIZER = frozenset({
+    "n60_spray_days", "deodorizer_present", "deodorization_running",
+    "deodorize", "reset_n60",
+    "auto_spray", "fixed_time_spray", "deep_spray",
+})
+
+
+def _published_by_t5(keys: frozenset[str]) -> tuple[EntityDef, ...]:
+    """The definitions behind `keys`, as the camera-litter bundle has them, so
+    discovery can withdraw them from a model that no longer publishes them."""
+    everything = (*LITTER_SENSORS, *LITTER_BINARY_SENSORS, *LITTER_BUTTONS,
+                  *LITTER_CAMERA_SENSORS, *LITTER_CAMERA_SWITCHES)
+    found = tuple(e for e in everything if e.key in keys)
+    assert {e.key for e in found} == keys, keys - {e.key for e in found}
+    return found
+
+
 @dataclass(frozen=True)
 class CategorySpec:
     """What one device category publishes to Home Assistant.
@@ -209,7 +237,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
                     *LITTER_T6_CAMERA_SENSORS)),
         ),
         retired_entities=(
-            ("t6", tuple(RETIRED_T6_SELECTS)),
+            ("t6", (*RETIRED_T6_SELECTS, *_published_by_t5(T6_NO_DEODORIZER))),
         ),
         # The Purobot Ultra has no N50 cartridge, so the button that claims to
         # reset one cannot be right on this model — and it is not merely inert.
@@ -220,7 +248,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # says what the code actually does.
         trailing_entities=(*TIMELINE_ENTITIES,),
         model_excludes=(
-            ("t6", frozenset({"reset_n50"})),
+            ("t6", frozenset({"reset_n50"}) | T6_NO_DEODORIZER),
         ),
     ),
     "feeder": CategorySpec(

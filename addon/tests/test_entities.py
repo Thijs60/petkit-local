@@ -63,10 +63,12 @@ EXPECTED_ENTITY_COUNTS = {
     # t6 +1 on 2026-12-01: the experimental Camera Position select, then the
     # same day -1 for it (retired: `selects.py::RETIRED_T6_SELECTS`) and +7
     # for Privacy Mode, five camera pan buttons and the Camera Pan Zone sensor.
+    # t6 -8 on 2026-12-02: no N60 or deodorizer on this model at all
+    # (`categories.py::T6_NO_DEODORIZER`).
     #
     # Every litter box, feeder and fountain +1 on 2026-12-01: the Timeline
     # sensor (`ha/timeline.py`), appended last. The BLE-only K2/K3 get none.
-    "t3": 47, "t4": 47, "t5": 83, "t6": 97, "t7": 83,
+    "t3": 47, "t4": 47, "t5": 83, "t6": 89, "t7": 83,
     "feeder": 26, "feedermini": 26, "d3": 26, "d4": 26, "d4s": 26,
     # 2026-08-12: replaced `enable_feed_video` button with individual switches
     # (feed_picture, eat_video, voice_prompt, voice_disturb_mode, disturb_mode)

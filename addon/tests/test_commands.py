@@ -412,6 +412,21 @@ def _t6():
     return d, _settable_index(d)
 
 
+def test_a_purobot_ultra_has_no_deodorizer_entities():
+    """Firmware 951 has no spray settings, reports no spray field, and its NFC
+    reader is for the bag cartridge. Reset N60's code 10 may even turn the
+    camera around there. The T5 keeps all of them."""
+    from petkit_local.ha.categories import T6_NO_DEODORIZER, get_retired_entities_for_device
+    t6_dev = Device(device_type="t6", petkit_id=1, serial_number="SN")
+    t6_keys = {e.key for e in get_entities_for_device(t6_dev)}
+    assert not T6_NO_DEODORIZER & t6_keys
+    # Withdrawn from installs that already have them.
+    assert T6_NO_DEODORIZER <= {e.key for e in get_retired_entities_for_device(t6_dev)}
+    t5_keys = {e.key for e in get_entities_for_device(
+        Device(device_type="t5", petkit_id=1, serial_number="SN"))}
+    assert T6_NO_DEODORIZER <= t5_keys
+
+
 def test_a_purobot_ultra_has_no_n50_button_and_a_pack_one_instead():
     """`start_action: 8` is the value pypetkitapi calls RESET_N50_DEODOR and
     the value a controlled tap on this box's **Pack** produced. This model has
@@ -420,7 +435,7 @@ def test_a_purobot_ultra_has_no_n50_button_and_a_pack_one_instead():
     name the tap gives it, on this model alone."""
     _, t6 = _t6()
     assert "reset_n50" not in t6
-    assert "reset_n60" in t6, "only the N50 button is excluded"
+    # Nor an N60: see test_a_purobot_ultra_has_no_deodorizer_entities.
     assert "pack_waste" in t6
     assert "open_sealed_door" in t6
 
