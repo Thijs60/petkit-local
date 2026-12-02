@@ -10,7 +10,10 @@ see `web/static/bin/pkptz.c`.
 With Local Camera Streaming applied, `agora` is not running, so a small static
 helper (`pkptz-mipsel`) sends that same message. A button press is one
 `run_cmd`: fetch the helper into `/tmp` if this boot has not yet, then run it.
-`ctrl` keeps every check and limit it applies to the app — it refuses while
+The message's third word is the RTM user id of the app user driving the
+camera (`atoi` of `user_N`); `ctrl` accepts a move only from the current owner
+or when nobody owns it, and the helper sends 0, nobody. A live PetKit app
+session would own it. `ctrl` keeps every check and limit it applies to the app — it refuses while
 the motor is busy, the camera is off, or privacy (home) mode is on, and the
 motor stops at its ends (0-2500 steps, 0-180 degrees).
 

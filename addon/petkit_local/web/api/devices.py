@@ -23,6 +23,7 @@ from petkit_local.ha.commands import (
     ALL_ACTIONS, PROPERTY_SET_SUFFIX, Refused, handle_ha_command,
     make_mqtt_property_set,
 )
+from petkit_local.ha.device_shell import SHELL_BUTTONS, run_shell_button
 from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
 from petkit_local.media.go2rtc import stream_urls_with_rtsp
 from petkit_local.mqtt.broker import delivery_view
@@ -301,16 +302,28 @@ async def api_send_command(request: web.Request) -> web.Response:
     action = body.get("action")
     entity_key = body.get("entity")
 
-    if action in PTZ_BUTTONS:
+    # A button this device publishes, named by either form. The ones below are
+    # not device commands but a shell line on the box, the same as the button
+    # in Home Assistant, so both forms have to land here.
+    button = next((e.key for e in get_entities_for_device(d)
+                   if e.component == "button" and e.key in (action, entity_key)), None)
+
+    if button in SHELL_BUTTONS:
+        # `ha/device_shell.py`
+        how = await run_shell_button(d, button, bridge)
+        hub.record_command(d.petkit_id, how, button)
+        return web.json_response({"ok": True, "delivered": how, "action": button})
+
+    if button in PTZ_BUTTONS:
         # Not a device command: a shell line that runs the pan helper on the
         # box (`ha/ptz.py`), the same as the button in Home Assistant.
-        helper = tool_url(request.app["cfg"].get("api_url", ""), PKPTZ)
+        helper = tool_url((request.app.get("cfg") or {}).get("api_url", ""), PKPTZ)
         try:
-            how = await send_pan(d, action, helper, bridge)
+            how = await send_pan(d, button, helper, bridge)
         except Refused as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        hub.record_command(d.petkit_id, how, action)
-        return web.json_response({"ok": True, "delivered": how, "action": action})
+        hub.record_command(d.petkit_id, how, button)
+        return web.json_response({"ok": True, "delivered": how, "action": button})
 
     if action:
         fn = ALL_ACTIONS.get(action)

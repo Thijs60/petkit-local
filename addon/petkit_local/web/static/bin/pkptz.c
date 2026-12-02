@@ -18,6 +18,10 @@
  *   type 2: turn the camera around (180 degrees)
  *   dir:    +1 or -1
  *
+ * The third word is the RTM user id of the app user driving the camera;
+ * ctrl accepts a move only from the current owner or when nobody owns it,
+ * and 0 is nobody.
+ *
  * Exit status: 0 sent, 1 bad arguments, 2 ctrl's queue not found, 3 send failed.
  */
 #include <errno.h>

@@ -107,7 +107,9 @@ button is pressed after a boot, and runs it from there.
 
 It sends `ctrl` the message the PetKit app's live view sends through `agora`
 (firmware 951): msgdispatch id `0x1004` on the POSIX queue `/msg_dispatch_2`,
-frame `[u16 0x1004][u16 src][i32 type][i32 dir][i32 0]`, little-endian.
+frame `[u16 0x1004][u16 src][i32 type][i32 dir][i32 rtm uid]`, little-endian;
+uid 0 is "no app user", which `ctrl` accepts while no PetKit live view owns
+the camera.
 `ctrl` applies its own checks and limits, exactly as for the app.
 
 | | |

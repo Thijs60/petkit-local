@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterable, Iterable
 
 from petkit_local.devices.ble import ble_command_for
 from petkit_local.ha.commands import Refused, handle_ha_command
+from petkit_local.ha.device_shell import SHELL_BUTTONS, run_shell_button
 from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
 from petkit_local.ha.timeline import PET_COMMAND
 from petkit_local.utils.coerce import to_int
@@ -249,6 +250,10 @@ class CommandRouter:
             return
         log.info("HA command %s=%s for device %d", suffix,
                  excerpt(payload, PAYLOAD_LOG_CHARS), device_id)
+
+        if entity.component == "button" and entity.key in SHELL_BUTTONS:
+            await run_shell_button(device, entity.key, self._command_sink)
+            return
 
         if entity.component == "button" and entity.key in PTZ_BUTTONS:
             try:

@@ -74,22 +74,22 @@ LOCAL_DEFAULTS: dict[str, Any] = {"feedAmount1": 1, "feedAmount2": 1, "privacyMo
 def privacy_commands(on: bool) -> list[Command]:
     """The Purobot Ultra's Privacy mode: the firmware's "user home mode".
 
-    Read from `ctrl` (fw 951, `parse_recv_property_set_normal`): `homeMode`
-    switches it, and turning it on turns the camera inward only when
-    `cameraInward` is already 1 (`pk_user_home_mode_set_mode_on` ->
-    `pk_motor_set_user_home_mode_inside_lock`). The handler reads `homeMode`
-    FIRST and acts on it at once, before it gets to `cameraInward` in the same
-    message, so the two travel as two writes in that order: put in one message,
-    the very first switch-on would not turn the camera. Off is `homeMode: 0`,
-    which turns it back out (`..._outside_unlock`); `cameraInward` is the
-    app's own preference and stays as it is.
+    Read from `ctrl` (fw 951, `parse_recv_property_set_normal`). `cameraInward`
+    and `noSound` are stored as sent; `homeMode` is not a stored value but a
+    request, handled at once (`pk_user_home_mode_set_mode_on` when the box
+    agrees, otherwise an HMI home-mode action). Turning it on turns the camera
+    inward only when `cameraInward` is already 1, and mutes the microphone at
+    capture only when `noSound` is 1: `media` drops the input gain to its floor
+    (`IMP_AI_SetVol(..., -30)`), so the local stream goes quiet too, not just
+    PetKit's. Both are read BEFORE `homeMode` is acted on, which happens first
+    in the same message, so they travel as a write of their own, ahead of it.
 
-    Not written: `noSound` and `cameraOff`. `noSound` only lowers the mic gain
-    in `media` (`IMP_AI_SetVol`), which keeps recording, so the local stream's
-    audio does not stop either way; `cameraOff` is a separate app option.
+    Off is `homeMode: 0`, which turns the camera back out. **Unverified on
+    hardware:** both directions; the off path in particular goes through the
+    box's own home-mode logic rather than a stored value.
     """
     if on:
-        first = make_mqtt_property_set({"cameraInward": 1})
+        first = make_mqtt_property_set({"cameraInward": 1, "noSound": 1})
         second = make_mqtt_property_set({"homeMode": 1})
         # Built in the same second, so the same id. Kept distinct: `ctrl` has
         # a "This Topic msg is cache Msg" path, and a repeated id is exactly
@@ -228,6 +228,9 @@ LITTER_ACTIONS = {
     # only the T6 gets a Pack button, and only the models that have the
     # illuminator get a Light one. `open_sealed_door` is that box's own door.
     "light": lambda device: _litter_start(7),
+    # Not what the Pack Waste button sends: that runs `pktool` on the box, so
+    # the box does not wait for a double OK press (`ha/device_shell.py`). This
+    # MQTT form still works, with the double press, and stays as its record.
     "pack_waste": lambda device: _litter_start(8),
     "open_sealed_door": lambda device: _litter_start(11),
     # no localkit reference; best-effort control verbs

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Pack Waste no longer waits for a double OK press on the box.** A T6
+  holds a remote Dump Litter (`start_action` 1) and Pack (8) for confirmation
+  on its own screen; the test is compiled into `ctrl` (fw 951) and no setting
+  or server answer changes it. The button now runs the box's own
+  `pktool start_action 8`, which reaches `ctrl` without that page. Dump Litter
+  is unchanged and still asks for one press; Scoop never asked.
 - **Pan the Purobot Ultra's camera from Home Assistant.** Pan Camera
   Left/Right (about 36 degrees), Nudge Camera Left/Right (about 5 degrees) and
   Turn Camera Around (180 degrees). PetKit's app does this only from its live
@@ -16,11 +22,12 @@
   own `cameraPosition` (0/1/2, a third of the travel each).
 - **Privacy Mode switch on the Purobot Ultra.** The app's Privacy mode, which
   turns the camera inward: the firmware's user home mode, written as
-  `property.set {"cameraInward": 1}` then `{"homeMode": 1}` (two writes,
-  because `ctrl` acts on `homeMode` before it reads `cameraInward`), and
+  `property.set {"cameraInward": 1, "noSound": 1}` then `{"homeMode": 1}`
+  (two writes, because `ctrl` acts on `homeMode` before it reads the others), and
   `{"homeMode": 0}` to undo it. The box does not report it back, so the switch
-  shows what was last set from here. It does not silence the local stream:
-  the firmware only lowers the mic gain and keeps recording.
+  shows what was last set from here. It also writes `noSound: 1`, which drops
+  the microphone's gain to its floor at capture, so the local stream goes
+  quiet as well.
 - **Camera Position select removed.** `cameraPosition` is a reading, not a
   setting: the box derives it from the motor's position and no set handler
   reads it, which is why writing it never moved anything. Discovery now

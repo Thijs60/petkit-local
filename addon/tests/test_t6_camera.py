@@ -64,10 +64,11 @@ async def _press(pub, key, payload="PRESS"):
 # --- privacy --------------------------------------------------------------------
 
 def test_privacy_on_sends_camera_inward_before_home_mode():
-    """`ctrl` acts on `homeMode` before it reads `cameraInward` from the same
-    message, so in one message the first switch-on would not turn the camera."""
+    """`ctrl` acts on `homeMode` before it reads `cameraInward` and `noSound`
+    from the same message, so in one message the first switch-on would neither
+    turn the camera nor mute the microphone."""
     assert [c[1]["params"] for c in privacy_commands(True)] == [
-        {"cameraInward": 1}, {"homeMode": 1}]
+        {"cameraInward": 1, "noSound": 1}, {"homeMode": 1}]
     assert [c[1]["params"] for c in privacy_commands(False)] == [{"homeMode": 0}]
     assert {c[0] for c in privacy_commands(True)} == {"property/set"}
 
@@ -76,7 +77,7 @@ def test_the_privacy_switch_remembers_itself_and_stays_out_of_device_info():
     dev = Device(device_type="t6", petkit_id=DEV, serial_number="SN")
     entity = {e.key: e for e in get_entities_for_device(dev)}["privacy_mode"]
     result = handle_ha_command(dev, entity, "ON")
-    assert [c[1]["params"] for c in result] == [{"cameraInward": 1}, {"homeMode": 1}]
+    assert [c[1]["params"] for c in result] == [{"cameraInward": 1, "noSound": 1}, {"homeMode": 1}]
     assert dev.config["local"]["privacyMode"] == 1
     # `settings` is served back in dev_device_info; this must not be in it.
     assert "homeMode" not in dev.config.get("settings", {})
@@ -87,7 +88,7 @@ def test_the_privacy_switch_remembers_itself_and_stays_out_of_device_info():
 async def test_the_router_delivers_both_privacy_writes_in_order():
     pub, _, sink = _t6_publisher()
     await _press(pub, "privacy_mode", "ON")
-    assert [p["params"] for _, p in sink.services] == [{"cameraInward": 1}, {"homeMode": 1}]
+    assert [p["params"] for _, p in sink.services] == [{"cameraInward": 1, "noSound": 1}, {"homeMode": 1}]
 
 
 # --- panning --------------------------------------------------------------------
@@ -150,7 +151,7 @@ async def test_the_panel_pans_and_sends_both_privacy_writes():
         r = await client.post(f"/api/devices/{DEV}/command",
                               json={"entity": "privacy_mode", "value": "ON"})
         assert r.status == 200, await r.text()
-        assert [p["params"] for _, p in sink.services] == [{"cameraInward": 1}, {"homeMode": 1}]
+        assert [p["params"] for _, p in sink.services] == [{"cameraInward": 1, "noSound": 1}, {"homeMode": 1}]
 
         # And now that privacy is on, a pan says why it will not happen.
         r = await client.post(f"/api/devices/{DEV}/command", json={"action": "camera_pan_left"})
@@ -221,3 +222,24 @@ async def test_discovery_withdraws_the_camera_position_select():
         sent = {t: p for t, p, _ in pub._client.published}
         assert (sent.get(topic) == "") is withdrawn, device_type
         assert "camera_position" not in {e.key for e in get_entities_for_device(dev)}
+
+
+# --- Pack without the double OK press --------------------------------------------
+
+async def test_pack_runs_pktool_on_the_box_instead_of_the_start_service():
+    """A remote `start_action` 8 waits for a double OK press on the box; the
+    box's own pktool reaches ctrl without that page (`ha/device_shell.py`)."""
+    pub, _, sink = _t6_publisher()
+    await _press(pub, "pack_waste")
+    assert sink.services == []
+    assert "/app/bin/pktool start_action 8" in json.dumps(sink.user_get)
+
+
+async def test_dump_litter_still_goes_through_the_start_service():
+    """Dump Litter (`start_action` 1, empties the drum) keeps its MQTT command,
+    and with it the box's one-press check that nobody is near the drum."""
+    pub, _, sink = _t6_publisher()
+    await _press(pub, "dump_litter")
+    assert sink.user_get == []
+    [(suffix, payload)] = sink.services
+    assert (suffix, payload["params"]) == ("start", {"start_action": 1})
