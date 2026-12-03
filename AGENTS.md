@@ -243,6 +243,9 @@ BuildKit's own `TARGETARCH` (which is what the 32-bit-ARM glibc base does).
   ~30s. The handler is present in T5 and D4SH (MIPS) and W7-262863 (ARM), where `timezone` is the
   only field in a whole run of `===== set X (%d) =====` handlers read as `%s`. Readback is LOSSY —
   the device reports its own `%.1f`, so `5.75` comes back as `5.8`. HTTP `dev_device_info` still
-  wants a NUMBER for the same field.
+  wants a NUMBER for the same field, and the device does NOT apply it to its clock: a D4SH that
+  signed up with `timezone: 0` plus `locale: Europe/Amsterdam` was answered 1.0 and still fired
+  its scheduled meals on UTC. So `mqtt/bridge.py::_sync_device_clock` pushes the string once per
+  MQTT session and again when the offset changes (DST).
 - **K2/K3 entity definitions assume a WiFi purifier** that does not exist — both models are
   BLE-only today.

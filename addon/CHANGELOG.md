@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **A cat eating is no longer counted as a meal dispensed.** On a feeder,
+  `eat_start`/`eat_over` (and HTTP code 5) were filed under the same kind as
+  `feed_over`, so every cat at the bowl, whether finishing an earlier meal or
+  eating food put in by hand, set Last Feed and counted under "Feeding". Eating
+  is now a kind of its own (`eating`), with its own Timeline chip and card
+  label. Stored events are reclassified at startup by the existing backfill.
+  Feeding Event still fires `eat_start`/`eat_over`.
+- **Feeders and other MQTT devices get their timezone pushed.** A device's
+  clock zone changes only on a `property.set{timezone}` with a string value;
+  the number in `dev_device_info` is not applied to it. A device provisioned
+  without a numeric zone ran on UTC indefinitely, so a D4SH in Europe/Amsterdam
+  fired its 09:00 meal at 10:00. The bridge now sends the effective offset once
+  per MQTT session, and again whenever it changes (DST).
+- **petkit-card 1.5.0: one day at a time, cards closed, the whole day.** The
+  Timeline gets a day row (arrows and a date picker). Cards start closed
+  (time, kind and one line) and open on a tap to show their media and steps.
+  Scrolling loads the rest of the day 12 KB at a time, past the sensor's 20
+  newest cards. A card asks over HA's MQTT
+  (`petkit-local/<id>/cmd/timeline_page`), and the answer arrives on a new
+  diagnostic sensor, Timeline Page. That works for every HA user, while the
+  panel's API is admin-only. On a feeder the numbers are Meals, Eating and
+  Pet seen.
 - **petkit-card 1.4.0 works on a feeder.** With `kind: feeder`, or on its own
   for a `petkit_d4…` prefix, the numbers under the camera are feedings and
   pet sightings today instead of toileting, the pill reads "Eating" (from

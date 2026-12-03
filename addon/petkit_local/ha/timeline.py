@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from petkit_local.events import codes, decode
-from petkit_local.events.sessions import filter_buckets, filter_counts
+from petkit_local.events.sessions import filter_buckets, filter_counts, matches_filter
 from petkit_local.media.slots import has_media, session_media_slots
 
 #: Cards kept. Enough for a day or two of a two-cat household, small enough
@@ -37,6 +37,14 @@ MAX_SESSIONS = 20
 #: `petkit-local/{device_id}/cmd/timeline_pet` (`HAPublisher.apply_pet_command`).
 #: Not an entity: nothing in HA needs to show it, and the card is its only user.
 PET_COMMAND = "timeline_pet"
+
+#: petkit-card asks for a page of one day's cards on
+#: `petkit-local/{device_id}/cmd/timeline_page` (`HAPublisher.publish_timeline_page`)
+#: and reads the answer off the `timeline_page` sensor, which carries that one
+#: page. The Timeline sensor holds only the newest cards; this is how a card
+#: scrolls through a whole day, or opens another one.
+PAGE_COMMAND = "timeline_page"
+PAGE_TOPIC = "timeline_page"
 #: Below HA's 16 KiB attribute limit, with room for the JSON around the list.
 MAX_ATTR_BYTES = 12_000
 
@@ -48,6 +56,7 @@ KIND_TAG = {
     "cleaning": "Cleaning",
     "error": "Alert",
     "feeding": "Feeding",
+    "eating": "Eating",
     "drinking": "Drinking",
     "system": "System",
 }
@@ -61,6 +70,7 @@ KIND_ICON = {
     "cleaning": "mdi:broom",
     "error": "mdi:alert-circle-outline",
     "feeding": "mdi:food-drumstick",
+    "eating": "mdi:cat",
     "drinking": "mdi:cup-water",
     "system": "mdi:cog-outline",
 }
@@ -238,6 +248,46 @@ def build_timeline(sessions: list[dict[str, Any]], pets: dict[int, dict[str, Any
     if entries and entries[0].get("ts"):
         latest = datetime.fromtimestamp(entries[0]["ts"], tz=timezone.utc).isoformat()
     return {"latest": latest, "attributes": attrs}
+
+
+def build_page(day_sessions: list[dict[str, Any]], pets: dict[int, dict[str, Any]],
+               device_type: str | None, media_root: str, *, req: str, date: str,
+               before: float | None = None, filt: str = "all",
+               max_bytes: int = MAX_ATTR_BYTES,
+               now: float | None = None) -> dict[str, Any]:
+    """One page of a day's cards, for the `timeline_page` sensor.
+
+    `day_sessions` is the whole local day, grouped, newest first. The page is
+    the cards older than `before` (all of them when None) that `filt` keeps,
+    as many as fit `max_bytes`, so a page is never refused by the recorder.
+    `before` is a timestamp rather than an offset, so cards arriving at the
+    top of today while someone scrolls do not shift the next page.
+
+    The state is `req`, the card's own request id: every answer is a new
+    state, and a card can tell its answer from another viewer's.
+    """
+    def _ts(s: dict[str, Any]) -> float:
+        return s.get("display_ts") or s.get("ts") or 0
+
+    rest = [s for s in day_sessions
+            if (before is None or _ts(s) < before) and matches_filter(s, filt)]
+    attrs: dict[str, Any] = {"req": req, "date": date, "filter": filt, "dir": "",
+                             "sessions": [], "more": False,
+                             "counts": filter_counts(day_sessions),
+                             "summary": today_summary(day_sessions)}
+    entries: list[dict[str, Any]] = []
+    for s in rest:
+        entries.append(session_entry(s, pets, device_type, media_root, now))
+        # Measured with the folder cut, as it will be sent.
+        trial = json.loads(json.dumps(entries))
+        size = len(json.dumps(dict(attrs, dir=_strip_folder(trial), sessions=trial)))
+        if size > max_bytes and len(entries) > 1:
+            entries.pop()
+            break
+    attrs["dir"] = _strip_folder(entries)
+    attrs["sessions"] = entries
+    attrs["more"] = len(entries) < len(rest)
+    return {"req": req, "attributes": attrs}
 
 
 def _media_dicts(entries: list[dict[str, Any]]):

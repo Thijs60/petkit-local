@@ -86,6 +86,7 @@ _KIND_LABELS = {
     codes.KIND_TOILET: "Toilet visit", codes.KIND_CLEANING: "Cleaning",
     codes.KIND_PET: "Appeared", codes.KIND_MOTION: "Motion",
     codes.KIND_ERROR: "Error", codes.KIND_FEEDING: "Feeding",
+    codes.KIND_EATING: "Eating",
 }
 
 

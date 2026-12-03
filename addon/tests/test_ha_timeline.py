@@ -332,3 +332,57 @@ async def test_a_bad_correction_changes_nothing(pet_registry, event_store):
     assert await pub.apply_pet_command(DEV + 1, json.dumps({"event": event_id,
                                                             "pets": [a]})) is False
     assert await event_store.get_event(event_id) == before
+
+
+# --- a page of one day, for petkit-card's day picker and endless scroll ------
+
+def _seen(i, ts):
+    return {"kind": "event", "id": i, "event_kind": "pet", "event_type": "8",
+            "ts": ts, "display_ts": ts, "content": {}, "state": {}, "media": []}
+
+
+def test_a_page_continues_below_a_timestamp_and_says_whether_there_is_more():
+    from petkit_local.ha.timeline import build_page
+    day = [_seen(i, T0 - i * 60) for i in range(200)]   # newest first
+    first = build_page(day, {}, "d4sh", ROOT, req="r1", date="2026-05-28")
+    attrs = first["attributes"]
+    assert first["req"] == "r1" and attrs["req"] == "r1"
+    assert attrs["more"] is True and 0 < len(attrs["sessions"]) < 200
+    assert len(json.dumps(attrs)) <= 12_000
+    assert attrs["counts"]["all"] == 200 and attrs["counts"]["pet"] == 200
+
+    last_ts = attrs["sessions"][-1]["ts"]
+    second = build_page(day, {}, "d4sh", ROOT, req="r2", date="2026-05-28",
+                        before=last_ts)["attributes"]
+    assert second["sessions"][0]["ts"] < last_ts
+    seen = {s["id"] for s in attrs["sessions"]} & {s["id"] for s in second["sessions"]}
+    assert not seen
+
+
+def test_a_page_keeps_only_the_chip_asked_for():
+    from petkit_local.ha.timeline import build_page
+    day = [_seen(1, T0), _visit_session(id=2, ts=T0 - 60, display_ts=T0 - 60)]
+    page = build_page(day, {}, "t6", ROOT, req="x", date="d", filt="toileting")["attributes"]
+    assert [s["id"] for s in page["sessions"]] == [2]
+    assert page["more"] is False
+    assert page["counts"]["all"] == 2  # the chips still count the whole day
+
+
+async def test_a_page_request_is_answered_on_its_own_topic(pet_registry, event_store):
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    pub = _publisher(reg)
+    pub.pet_registry, pub.event_store = pet_registry, event_store
+    await pet_registry.record(_report("p:10", ts=T0, related="p"))
+
+    from datetime import datetime
+    day = datetime.fromtimestamp(T0).strftime("%Y-%m-%d")
+    assert await pub.publish_timeline_page(DEV, json.dumps({"req": "abc", "date": day}))
+    sent = [(json.loads(p), kw) for t, p, kw in pub._client.published
+            if t == f"petkit-local/{DEV}/timeline_page"]
+    doc, kw = sent[-1]
+    assert doc["req"] == "abc" and not kw.get("retain")
+    assert len(doc["attributes"]["sessions"]) == 1
+    # Junk on an open topic is dropped, not raised.
+    for junk in ("not json", "[]", json.dumps({"before": "soon", "date": 5})):
+        await pub.publish_timeline_page(DEV, junk)

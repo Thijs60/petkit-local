@@ -80,6 +80,25 @@ def test_a_completed_feed_dates_last_feed_on_either_transport():
         assert d.state.get("lastFeed"), f"{event_type} did not set lastFeed"
 
 
+@pytest.mark.parametrize("event_type", ["eat_start", "eat_over", "5"])
+def test_a_cat_eating_is_not_a_feed(event_type):
+    """A cat at the bowl -- finishing an earlier meal, or eating food put in by
+    hand -- used to date Last Feed and count as a dispense, because `eat_over`
+    shared the feeding kind and its done role."""
+    d = _device("d4sh")
+    apply_derived_state(d, event_type, {"real_amount1": 10})
+    assert "lastFeed" not in d.state
+    assert "feedState" not in d.state
+
+
+def test_eating_has_its_own_timeline_chip():
+    from petkit_local.events import codes, ingest
+    for event_type in ("eat_start", "eat_over", "5"):
+        assert ingest.classify_event_kind(event_type, device_type="d4sh") == codes.KIND_EATING
+    counts = ingest.filter_counts([{"event_kind": "eating"}, {"event_kind": "feeding"}])
+    assert counts["eating"] == 1 and counts["feeding"] == 1
+
+
 def test_an_unknown_event_changes_nothing():
     d = _device()
     apply_derived_state(d, "not-a-real-event", {})

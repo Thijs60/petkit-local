@@ -146,13 +146,18 @@ KIND_PET = "pet"
 KIND_MOTION = "motion"
 KIND_ERROR = "error"
 KIND_FEEDING = "feeding"
+#: A cat at the feeder's bowl. Kept apart from KIND_FEEDING, which is food
+#: coming OUT: when both were "feeding", every `eat_over` set Last Feed and
+#: counted as a feed -- a cat finishing the bowl an hour later, or eating food
+#: put in by hand, read as the feeder having dispensed.
+KIND_EATING = "eating"
 KIND_DRINKING = "drinking"
 KIND_SYSTEM = "system"
 KIND_OTHER = "other"
 
 EVENT_KINDS = frozenset({
     KIND_TOILET, KIND_CLEANING, KIND_PET, KIND_MOTION, KIND_ERROR,
-    KIND_FEEDING, KIND_DRINKING, KIND_SYSTEM, KIND_OTHER,
+    KIND_FEEDING, KIND_EATING, KIND_DRINKING, KIND_SYSTEM, KIND_OTHER,
 })
 
 # --- roles -----------------------------------------------------------------
@@ -460,7 +465,7 @@ FEEDER_HTTP_CODES: dict[str, EventCode] = {
              "which code a given model sends is not yet settled.",
     ),
     "5": EventCode(
-        kind=KIND_FEEDING, label="Eating started", detail=True,
+        kind=KIND_EATING, label="Eating started", detail=True,
         role=ROLE_START, grade=INFERRED, families=FEEDER_CAMERA,
         note="Snapshot event on a live D4SH (fw 248, HTTP), content "
              "{img, aesKey, mark, start_time} — same shape as codes 7 and 8. "
@@ -716,10 +721,10 @@ MQTT_EVENT_TOPICS: dict[str, EventCode] = {
         kind=KIND_FEEDING, label="Feeding cancelled", role=ROLE_STOP,
         families=FEEDER),
     "eat_start": EventCode(
-        kind=KIND_FEEDING, label="Eating started", detail=True,
+        kind=KIND_EATING, label="Eating started", detail=True,
         role=ROLE_START, families=FEEDER_CAMERA),
     "eat_over": EventCode(
-        kind=KIND_FEEDING, label="Eating done", anchor=True, role=ROLE_DONE,
+        kind=KIND_EATING, label="Eating done", anchor=True, role=ROLE_DONE,
         done_word="eating", families=FEEDER_CAMERA),
     # -- fountain
     # CONFIRMED on a real W7H (capture 2026-07-31): two `drink_start` frames,

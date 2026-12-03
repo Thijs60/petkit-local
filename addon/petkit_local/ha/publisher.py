@@ -37,8 +37,8 @@ from petkit_local.ha.command_router import CommandRouter
 from petkit_local.ha.entities.ble import get_ble_entities
 from petkit_local.ha.entities.pet import PET_SENSORS
 from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
-from petkit_local.ha.timeline import build_timeline
-from petkit_local.utils.coerce import to_int
+from petkit_local.ha.timeline import PAGE_TOPIC, build_page, build_timeline
+from petkit_local.utils.coerce import to_float, to_int
 from petkit_local.utils.device_tools import PKPTZ, tool_url
 from petkit_local.events.sessions import group_sessions
 from petkit_local.devices.state_parsers import apply_consumable_state
@@ -505,6 +505,49 @@ class HAPublisher:
             return
         await self._emit(f"petkit-local/{device.petkit_id}/{TIMELINE_TOPIC}",
                          json.dumps(doc), retain=True)
+
+    async def publish_timeline_page(self, device_id: int, payload: str) -> bool:
+        """petkit-card's "load more": `{"req", "date", "before", "filter"}`.
+
+        Answers with one page of that local day's cards on the `timeline_page`
+        sensor (`ha/timeline.py::build_page`). `date` is `YYYY-MM-DD` (absent:
+        today), `before` an epoch to continue below, `filter` a chip. The topic
+        is open to anything on HA's broker, so everything is coerced and a
+        malformed request is dropped with a log line. Returns whether a page
+        was published.
+        """
+        device = self._registry.get(device_id)
+        if (device is None or not self._client or not self._connected
+                or self.event_store is None):
+            return False
+        try:
+            body = json.loads(payload)
+        except (json.JSONDecodeError, TypeError):
+            body = None
+        if not isinstance(body, dict):
+            log.warning("Ignoring malformed timeline page request for %s: %.120s",
+                        device_id, payload)
+            return False
+        req = str(body.get("req") or "")[:64]
+        filt = str(body.get("filter") or "all")[:32]
+        before = to_float(body.get("before"), None)
+        date = body.get("date") if isinstance(body.get("date"), str) else None
+        try:
+            start, end, day = local_day_bounds(date)
+            day_sessions = group_sessions(await self.event_store.query_timeline(
+                device_id=device_id, start_ts=start, end_ts=end, limit=4000))
+            pets: dict[int, dict] = {}
+            if self.pet_registry is not None:
+                pets = {p["id"]: p for p in await self.pet_registry.all()}
+            doc = build_page(day_sessions, pets, device.device_type, self._media_root,
+                             req=req, date=day, before=before, filt=filt)
+        except Exception:
+            log.warning("Could not build a Timeline page for %s", device_id, exc_info=True)
+            return False
+        # Not retained: a page answers one request and is stale a moment later.
+        await self._emit(f"petkit-local/{device_id}/{PAGE_TOPIC}", json.dumps(doc),
+                         retain=False)
+        return True
 
     async def apply_pet_command(self, device_id: int, payload: str) -> bool:
         """petkit-card's "who was this?": `{"event": id, "pets": [...]}`.

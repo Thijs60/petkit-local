@@ -645,7 +645,7 @@ def event_label(event_type: str | None,
         if noun != code.done_word:
             label = f"{trigger} {noun}" if trigger else noun
         else:
-            if code.kind == codes.KIND_FEEDING:
+            if code.kind in (codes.KIND_FEEDING, codes.KIND_EATING):
                 outcome, _ = _enum(_FEED_RESULT, result, "result {n}")
             else:
                 outcome, _ = _result_field(result)

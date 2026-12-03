@@ -31,11 +31,20 @@
  *   kind: feeder                              # litter (default) or feeder; a `petkit_d4…`
  *                                             # prefix is a feeder without saying so
  *
- * A feeder gets its own numbers (feedings and pet visits today, not toileting),
- * an "Eating" pill instead of "Cat inside", and feeder buttons by default.
+ * A feeder gets its own numbers (meals dispensed, eating and pet visits, not
+ * toileting), an "Eating" pill instead of "Cat inside", and feeder buttons by
+ * default.
+ *
+ * The Timeline shows one day at a time, today by default, with arrows and a
+ * date picker for the others. Its cards start closed (time, kind and one line)
+ * and open on a tap to show their media and steps. The sensor only holds the
+ * newest cards, so the rest of a day is asked for page by page as the list is
+ * scrolled: the card publishes `petkit-local/<device>/cmd/timeline_page` and
+ * reads the answer off `sensor.<prefix>_timeline_page`
+ * (`ha/timeline.py::build_page`).
  */
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -69,20 +78,25 @@ const KINDS = {
     bar: ['scoop', 'pack_waste', 'light'],
     more: ['deodorize', 'level_litter', 'reset', 'pause', 'resume'],
     presence: ['toilet_occupied', 'Cat inside'],
-    stats: today => [
-      [today.visits ?? 0, today.visits === 1 ? 'time' : 'times', 'Toileting today'],
-      [today.avg_duration ?? '–', 's', 'Avg duration'],
+    // `when` is " today" or "" (another day is named by the picker above).
+    stats: (day, when) => [
+      [day.visits ?? 0, day.visits === 1 ? 'time' : 'times', `Toileting${when}`],
+      [day.avg_duration ?? '–', 's', 'Avg duration'],
     ],
   },
   feeder: {
     bar: ['feed', 'feed_hopper_1', 'feed_hopper_2'],
     more: ['cancel_manual_feed', 'food_replenished', 'reset_desiccant', 'play_sound'],
     presence: ['eating', 'Eating'],
-    stats: today => {
-      const c = today.counts || {};
+    // Meals dispensed and a cat eating are separate counts: eating used to be
+    // filed as a feed, so a cat finishing the bowl counted as a meal.
+    stats: (day, when) => {
+      const c = day.counts || {};
+      const n = v => [v ?? 0, v === 1 ? 'time' : 'times'];
       return [
-        [c.feeding ?? 0, c.feeding === 1 ? 'time' : 'times', 'Feedings today'],
-        [c.pet ?? 0, c.pet === 1 ? 'time' : 'times', 'Pet seen today'],
+        [...n(c.feeding), `Meals${when}`],
+        [...n(c.eating), 'Eating'],
+        [...n(c.pet), 'Pet seen'],
       ];
     },
   },
@@ -94,6 +108,7 @@ const CHIPS = [
   ['toileting', 'Toileting'],
   ['cleaning', 'Cleaning'],
   ['feeding', 'Feeding'],
+  ['eating', 'Eating'],
   ['drinking', 'Drinking'],
   ['health_alert', 'Health'],
   ['fault', 'Alert'],
@@ -103,6 +118,9 @@ const CHIPS = [
 // is passed over so the tap reaches the button around it.
 const CLICK_KEYS = [
   'filter',
+  'toggle',
+  'shift',
+  'loadmore',
   'press',
   'more',
   'nav',
@@ -127,6 +145,37 @@ const hasVideo = m => !!(m.clip || m.lapse || m.full || m.wait);
 
 // How long the list must sit still before a highlight starts playing.
 const AUTOPLAY_DELAY_MS = 300;
+
+// A page request that has not been answered by then is given up on, and the
+// list offers to try again (another viewer's request can overwrite ours).
+const PAGE_TIMEOUT_MS = 6000;
+
+// Local `YYYY-MM-DD`, the format the add-on cuts its days by.
+const ymd = d =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Every media path of a card and its steps, prefixed with the folder they were
+// sent without, so cards from the sensor and from pages resolve the same way.
+const withDir = (s, dir) => {
+  if (!dir) return s;
+  const fix = m => {
+    if (!m) return m;
+    const out = {};
+    for (const [k, v] of Object.entries(m))
+      out[k] =
+        typeof v === 'string' && k !== 'wait'
+          ? `${dir}/${v}`
+          : Array.isArray(v)
+            ? v.map(p => `${dir}/${p}`)
+            : v;
+    return out;
+  };
+  return {
+    ...s,
+    m: fix(s.m),
+    steps: (s.steps || []).map(st => ({ ...st, m: fix(st.m) })),
+  };
+};
 
 const BAD = ['', 'unknown', 'unavailable', 'none', 'None', 'normal', 'Normal', 'OK', 'ok'];
 
@@ -198,6 +247,24 @@ const CARD_CSS = `
   .step .lbl { color: var(--primary-text-color); }
   .tiles { display: flex; gap: 6px; margin-top: 4px; }
   .empty { padding: 16px; color: var(--secondary-text-color); text-align: center; }
+  .dayrow { display: flex; align-items: center; gap: 4px; margin: 4px 12px 8px; }
+  .dayrow .nav { border: 0; background: none; color: var(--primary-text-color); cursor: pointer;
+    width: 36px; height: 36px; border-radius: 50%; padding: 0; }
+  .dayrow .nav ha-icon { --mdc-icon-size: 24px; }
+  .dayrow .nav[disabled] { opacity: .3; cursor: default; }
+  .dpick { position: relative; flex: 1; text-align: center; font-weight: 600; font-size: 15px;
+    padding: 6px 0; border-radius: 10px; background: var(--secondary-background-color); cursor: pointer; }
+  .dpick ha-icon { --mdc-icon-size: 18px; margin-right: 6px; color: var(--secondary-text-color); vertical-align: -3px; }
+  .dpick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer;
+    border: 0; padding: 0; }
+  .row.fold { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .row .chev { margin-left: auto; --mdc-icon-size: 20px; color: var(--secondary-text-color); transition: transform .2s; }
+  .row.open .chev { transform: rotate(180deg); }
+  .row:not(.open) .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head .has { --mdc-icon-size: 15px; color: var(--secondary-text-color); }
+  .loadmore { display: block; width: calc(100% - 32px); margin: 8px 16px; padding: 10px; border: 0;
+    border-radius: 10px; background: var(--secondary-background-color); color: var(--secondary-text-color);
+    font: inherit; font-size: 14px; cursor: pointer; }
   .spacer { height: 72px; }
 `;
 
@@ -256,6 +323,9 @@ class PetkitCard extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' });
     this._filter = 'all';
+    this._day = null; // `YYYY-MM-DD`, or null for today
+    this._open = new Set(); // ids of the cards shown open
+    this._resetPages();
     this._media = new Map(); // media-source path -> {url, at}
     this._armed = null;
     this._lastY = 0;
@@ -285,7 +355,9 @@ class PetkitCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (this._camCard) this._camCard.hass = hass;
-    if (this._config) this._render();
+    if (!this._config) return;
+    if (this._takePage()) this._sig = null; // a page arrived: draw it
+    this._render();
   }
 
   getCardSize() {
@@ -312,6 +384,8 @@ class PetkitCard extends HTMLElement {
     if (this._ro) this._ro.disconnect();
     if (this._io) this._io.disconnect();
     clearTimeout(this._playTimer);
+    clearTimeout(this._pageTimer);
+    if (this._moreIo) this._moreIo.disconnect();
     if (this._portal) this._portal.remove();
   }
 
@@ -370,6 +444,10 @@ class PetkitCard extends HTMLElement {
     this._root = this.shadowRoot.querySelector('.body');
     this._cam = this.shadowRoot.querySelector('.cam');
     this.shadowRoot.addEventListener('click', e => this._click(e));
+    this.shadowRoot.addEventListener('change', e => {
+      const t = e.composedPath()[0];
+      if (t && t.classList && t.classList.contains('date') && t.value) this._setDay(t.value);
+    });
     this._mountCamera();
 
     this._portal = document.createElement('div');
@@ -406,14 +484,31 @@ class PetkitCard extends HTMLElement {
   _renderBody() {
     const timeline = this._st(this._id('sensor', 'timeline'));
     const attrs = (timeline && timeline.attributes) || {};
-    const sessions = attrs.sessions || [];
-    // Paths come without the device folder they all share (`dir`).
-    this._dir = attrs.dir || '';
     // Who a visit can be put on, and the device to send that for.
     this._pets = attrs.pets || [];
     this._device = attrs.device;
     this._refs = [];
-    const today = attrs.today || {};
+    const isToday = this._isToday();
+    // Today: the sensor's newest cards (live), then whatever pages were loaded
+    // below them. Another day: pages only. The sensor's cards can reach into
+    // yesterday; that day is one tap back, so they are left out here.
+    const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
+    const live = isToday
+      ? (attrs.sessions || [])
+          .filter(s => s.ts >= midnight)
+          .map(s => withDir(s, attrs.dir || ''))
+          .filter(s => this._filter === 'all' || (s.filters || []).includes(this._filter))
+      : [];
+    const liveIds = new Set(live.map(s => s.id));
+    const shown = live.concat(this._older.filter(s => !liveIds.has(s.id)));
+    // The day's numbers and chip counts cover the whole day, not just what is
+    // loaded: today's come with the sensor, another day's with its pages.
+    const summary = isToday ? attrs.today || {} : this._summary || {};
+    const counts = (isToday ? summary.counts : this._counts) || {};
+    if (this._more === undefined && isToday) {
+      const total = counts[this._filter] ?? counts.all ?? 0;
+      this._more = total > shown.length;
+    }
     const err = this._st(this._id('sensor', 'error'));
     const [presenceKey, presenceLabel] = this._kind.presence;
     const occupied = this._st(this._id('binary_sensor', presenceKey));
@@ -431,17 +526,16 @@ class PetkitCard extends HTMLElement {
     }
     if (err && !BAD.includes(err.state)) html += this._banner('mdi:alert-circle', err.state, 'err');
 
+    html += this._dayRow();
+
     html += `<div class="stats">${this._kind
-      .stats(today)
+      .stats(summary, isToday ? ' today' : '')
       .map(
         ([value, unit, label]) =>
           `<div class="stat"><b>${esc(value)}</b><small>${esc(unit)}</small><div>${esc(label)}</div></div>`,
       )
       .join('')}</div>`;
 
-    // Chip counts come from the list itself, so a chip's number is what it shows.
-    const counts = { all: sessions.length };
-    for (const s of sessions) for (const f of s.filters || []) counts[f] = (counts[f] || 0) + 1;
     const chips = CHIPS.filter(([k]) => k === 'all' || counts[k] || k === this._filter);
     html += `<h3>Activity</h3><div class="chips">${chips
       .map(
@@ -450,22 +544,33 @@ class PetkitCard extends HTMLElement {
       )
       .join('')}</div>`;
 
-    const shown = sessions.filter(
-      s => this._filter === 'all' || (s.filters || []).includes(this._filter),
-    );
-    if (!shown.length) html += '<div class="empty">No activity yet.</div>';
-    let day = '';
-    for (const s of shown) {
-      const d = this._dayLabel(s.ts);
-      if (d !== day) {
-        day = d;
-        html += `<div class="day">${esc(d)}</div>`;
-      }
-      html += this._row(s);
-    }
+    for (const s of shown) html += this._row(s);
+    if (this._loading) html += '<div class="empty">Loading…</div>';
+    else if (this._failed)
+      html +=
+        '<button class="loadmore" data-loadmore="1">Could not load. Tap to try again.</button>';
+    else if (this._more) html += '<button class="loadmore" data-loadmore="1">Show more</button>';
+    else if (!shown.length)
+      html += `<div class="empty">${isToday ? 'No activity yet.' : 'No activity this day.'}</div>`;
     this._root.innerHTML = html;
     this._loadThumbs();
     this._watchVideos();
+    this._watchMore();
+  }
+
+  /** "‹ [Today] ›": the arrows step a day, the middle opens the browser's own
+   * date picker (an invisible <input type="date"> over the label). */
+  _dayRow() {
+    const today = ymd(new Date());
+    const day = this._day || today;
+    const label = this._isToday()
+      ? 'Today'
+      : this._dayLabel(new Date(`${day}T12:00:00`).getTime() / 1000);
+    return `<div class="dayrow">
+      <button class="nav" data-shift="-1" aria-label="Previous day"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+      <label class="dpick"><ha-icon icon="mdi:calendar"></ha-icon>${esc(label)}<input class="date" type="date" max="${today}" value="${day}" aria-label="Pick a day"></label>
+      <button class="nav" data-shift="1" aria-label="Next day"${this._isToday() ? ' disabled' : ''}><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+    </div>`;
   }
 
   _setPills(html) {
@@ -492,17 +597,28 @@ class PetkitCard extends HTMLElement {
       pet = `<button class="who${s.pet ? '' : ' none'}" data-who="${ref}">${pet || 'Who was this?'}<ha-icon icon="mdi:menu-down"></ha-icon></button>`;
     }
     pet += tag;
-    const steps = (s.steps || [])
-      .map(
-        st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
+    // Closed: time, kind, who and one line, with a small mark when there is a
+    // recording to open. Open: the media and the steps as well. Nothing is
+    // fetched for a closed card.
+    const open = this._open.has(String(s.id));
+    const hasMedia = s.m && (hasVideo(s.m) || s.m.still);
+    const mark =
+      !open && (hasMedia || (s.steps || []).length)
+        ? `<ha-icon class="has" icon="${hasMedia && hasVideo(s.m) ? 'mdi:video-outline' : 'mdi:image-outline'}"></ha-icon>`
+        : '';
+    const steps = open
+      ? (s.steps || [])
+          .map(
+            st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
           <span class="lbl">${esc(st.label)}</span>${st.m ? `<div class="tiles">${this._stepTiles(st.m)}</div>` : ''}</div></div>`,
-      )
-      .join('');
-    return `<div class="row">
+          )
+          .join('')
+      : '';
+    return `<div class="row fold${open ? ' open' : ''}" data-toggle="${esc(s.id)}">
       <div class="time">${esc(this._time(s.ts))}</div>
       <div class="what">
-        <div class="head ${s.kind === 'error' ? 'kind-error' : ''}"><ha-icon icon="${esc(s.icon)}"></ha-icon>${esc(s.tag)}${pet}</div>
-        ${s.m ? this._hero(s.m) : ''}
+        <div class="head ${s.kind === 'error' ? 'kind-error' : ''}"><ha-icon icon="${esc(s.icon)}"></ha-icon>${esc(s.tag)}${pet}${mark}<ha-icon class="chev" icon="mdi:chevron-down"></ha-icon></div>
+        ${open && s.m ? this._hero(s.m) : ''}
         <div class="sub">${esc(s.title)}</div>
       </div>
     </div>${steps ? `<div class="steps">${steps}</div>` : ''}`;
@@ -627,8 +743,21 @@ class PetkitCard extends HTMLElement {
     }
     const d = el.dataset;
     if (d.filter) {
+      if (d.filter === this._filter) return;
       this._filter = d.filter;
-      this._render();
+      this._resetPages();
+      this._refresh();
+    } else if (d.toggle !== undefined) {
+      const id = d.toggle;
+      if (this._open.has(id)) this._open.delete(id);
+      else this._open.add(id);
+      this._refresh(false);
+    } else if (d.shift) {
+      const base = new Date(`${this._day || ymd(new Date())}T12:00:00`);
+      base.setDate(base.getDate() + Number(d.shift));
+      this._setDay(ymd(base));
+    } else if (d.loadmore) {
+      this._loadMore();
     } else if (d.press) {
       if (el.disabled) return;
       this._press(d.press, !!d.confirm);
@@ -667,6 +796,121 @@ class PetkitCard extends HTMLElement {
     for (const el of root.querySelectorAll('.sheet'))
       el.classList.toggle('open', open && el.classList.contains(which));
     root.querySelector('.scrim').classList.toggle('open', open);
+  }
+
+  // --- days and pages ------------------------------------------------------
+  //
+  // A page is asked for over HA's MQTT (any signed-in user may publish; the
+  // panel's own API is for admins only) and answered on the Timeline Page
+  // sensor, whose state is the request id. `before` is the time of the last
+  // card shown, so cards arriving at the top of today do not shift the pages.
+
+  _isToday() {
+    return !this._day || this._day === ymd(new Date());
+  }
+
+  _resetPages() {
+    this._older = [];
+    this._more = undefined; // unknown until the day's counts or a page says
+    this._counts = null;
+    this._summary = null;
+    this._loading = false;
+    this._failed = false;
+    this._req = null;
+    clearTimeout(this._pageTimer);
+  }
+
+  /** Redraw now. `pages` false only redraws (opening a card); otherwise a day
+   * with nothing loaded yet asks for its first page. */
+  _refresh(pages = true) {
+    this._sig = null;
+    if (pages && !this._isToday() && !this._older.length && this._more !== false) this._loadMore();
+    if (this._hass) this._render();
+  }
+
+  _setDay(day) {
+    const today = ymd(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > today) return;
+    const next = day === today ? null : day;
+    if (next === this._day) return;
+    this._day = next;
+    this._open.clear();
+    this._resetPages();
+    this._refresh();
+  }
+
+  _loadMore() {
+    if (this._loading || !this._hass) return;
+    const timeline = this._st(this._id('sensor', 'timeline'));
+    const attrs = (timeline && timeline.attributes) || {};
+    // Read here rather than off the last render, which a day change precedes.
+    const device = attrs.device;
+    if (device == null) return;
+    // The oldest card on screen, live or loaded: the next page starts below it.
+    const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
+    const onScreen = (this._isToday() ? (attrs.sessions || []).filter(s => s.ts >= midnight) : [])
+      .filter(s => this._filter === 'all' || (s.filters || []).includes(this._filter))
+      .concat(this._older);
+    const before = onScreen.length ? Math.min(...onScreen.map(s => s.ts)) : null;
+    this._req = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    this._loading = true;
+    this._failed = false;
+    clearTimeout(this._pageTimer);
+    this._pageTimer = setTimeout(() => {
+      if (!this._loading) return;
+      this._loading = false;
+      this._failed = true;
+      this._refresh(false);
+    }, PAGE_TIMEOUT_MS);
+    this._hass
+      .callService('mqtt', 'publish', {
+        topic: `petkit-local/${device}/cmd/timeline_page`,
+        payload: JSON.stringify({
+          req: this._req,
+          date: this._day || ymd(new Date()),
+          before,
+          filter: this._filter,
+        }),
+      })
+      .catch(() => {
+        this._loading = false;
+        this._failed = true;
+        this._refresh(false);
+      });
+  }
+
+  /** Take our page off the Timeline Page sensor, if it has arrived. Returns
+   * whether it did. Another viewer's answer (a different id) is ignored. */
+  _takePage() {
+    if (!this._loading || !this._req) return false;
+    const st = this._st(this._id('sensor', 'timeline_page'));
+    if (!st || st.state !== this._req) return false;
+    const a = st.attributes || {};
+    if (a.filter !== this._filter || a.date !== (this._day || ymd(new Date()))) return false;
+    clearTimeout(this._pageTimer);
+    const have = new Set(this._older.map(s => s.id));
+    for (const s of a.sessions || [])
+      if (!have.has(s.id)) this._older.push(withDir(s, a.dir || ''));
+    this._more = !!a.more;
+    this._counts = a.counts || null;
+    this._summary = a.summary || null;
+    this._loading = false;
+    this._req = null;
+    return true;
+  }
+
+  /** Load the next page when "Show more" scrolls into view. */
+  _watchMore() {
+    if (this._moreIo) this._moreIo.disconnect();
+    const btn = this._root.querySelector('.loadmore');
+    if (!btn || this._failed) return;
+    this._moreIo = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) this._loadMore();
+      },
+      { rootMargin: '300px' },
+    );
+    this._moreIo.observe(btn);
   }
 
   // --- who was this? -------------------------------------------------------

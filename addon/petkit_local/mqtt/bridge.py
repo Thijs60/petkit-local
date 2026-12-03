@@ -34,6 +34,7 @@ from petkit_local.devices import payloads
 from petkit_local.devices.registry import DeviceRegistry
 from petkit_local.devices.state_parsers import apply_consumable_state, normalize_property_params
 from petkit_local.ha.categories import get_setting_fields
+from petkit_local.ha.commands import make_mqtt_property_set
 from petkit_local.events import codes, ingest
 from petkit_local.events.ingest import (apply_derived_state, apply_state_snapshot,
                                         entity_for_event, telemetry_only)
@@ -185,6 +186,9 @@ class MQTTBridge:
         self._upstream = upstream
         self._client = None
         self._ble_relay = BLERelay(self, registry, ble_registry, ha_publisher)
+        # petkit_id -> (MQTT session start, timezone value) last pushed; see
+        # `_sync_device_clock`. Not persisted on purpose: a restart re-sends once.
+        self._clock_synced: dict[int, tuple[float | None, str]] = {}
 
     @property
     def connected(self) -> bool:
@@ -379,6 +383,7 @@ class MQTTBridge:
         try:
             if parsed.category == "event":
                 await self._handle_event(device, parsed.detail, payload)
+                await self._sync_device_clock(device)
 
                 if self._client:
                     reply_topic = event_reply_topic(parsed.product_key, parsed.device_name,
@@ -650,6 +655,36 @@ class MQTTBridge:
                 result["list"] = lst
             return {"result": result}
         return None
+
+    async def _sync_device_clock(self, device: Device) -> None:
+        """Give the device its timezone once per MQTT session, and again when
+        the offset changes (DST).
+
+        A device's clock zone moves only on a `property.set{timezone}` with the
+        value as a JSON STRING (`web/api/devices.py::api_timezone` has why);
+        the number `dev_device_info` carries is not applied to it. A device
+        provisioned without a numeric zone therefore ran on UTC for good: a
+        D4SH in Europe/Amsterdam (reported 0, locale Europe/Amsterdam) fired a
+        09:00 meal at 10:00, and every frozen offset is an hour out for half
+        the year anyway. Sent from here, on a frame the device just sent, so it
+        goes out only on a live, subscribed session. Never raises.
+        """
+        if not self._client:
+            return
+        value = f"{device.timezone_offset:g}"
+        key = (device.mqtt_connected_at, value)
+        if self._clock_synced.get(device.petkit_id) == key:
+            return
+        self._clock_synced[device.petkit_id] = key
+        try:
+            await self.publish_to_device(device, "property/set",
+                                         make_mqtt_property_set({"timezone": value}))
+        except Exception as exc:  # noqa: BLE001 - next session retries
+            log.warning("Timezone sync to device %d failed: %s", device.petkit_id, exc)
+            return
+        if self._hub is not None:
+            self._hub.record_command(device.petkit_id, "mqtt",
+                                     f"property/set timezone={value} (clock sync)")
 
     async def publish_to_device(self, device: Device, topic_suffix: str, payload: dict) -> None:
         """Push a command to a device over `thing/service/{topic_suffix}`.

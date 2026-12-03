@@ -230,7 +230,8 @@ def _anchor_events(events: list[dict]) -> list[dict]:
     # standalone row — while `codes.py` had marked `feed_over`, `eat_over` and
     # `drink_over` as anchors all along, and the rows already carried the right
     # `related_event`. Only this function disagreed.
-    episode_kinds = (codes.KIND_TOILET, codes.KIND_FEEDING, codes.KIND_DRINKING)
+    episode_kinds = (codes.KIND_TOILET, codes.KIND_FEEDING, codes.KIND_EATING,
+                     codes.KIND_DRINKING)
     anchor_kinds = (codes.KIND_PET, codes.KIND_MOTION, codes.KIND_ERROR)
     return [e for e in events
             if e.get("event_kind") in episode_kinds
@@ -559,6 +560,8 @@ def _filter_buckets(session: dict) -> set[str]:
         buckets.add("fault")
     elif kind == codes.KIND_FEEDING:
         buckets.add("feeding")
+    elif kind == codes.KIND_EATING:
+        buckets.add("eating")
     elif kind == codes.KIND_DRINKING:
         buckets.add("drinking")
     elif kind == codes.KIND_CLEANING:
@@ -585,7 +588,7 @@ def filter_counts(sessions: list[dict]) -> dict:
     on a device family that never fills it.
     """
     counts = {"all": len(sessions), "pet": 0, "toileting": 0,
-              "drinking": 0, "feeding": 0, "cleaning": 0,
+              "drinking": 0, "feeding": 0, "eating": 0, "cleaning": 0,
               "health_alert": 0, "fault": 0}
     for s in sessions:
         for bucket in _filter_buckets(s):

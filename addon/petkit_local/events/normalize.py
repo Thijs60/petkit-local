@@ -373,6 +373,8 @@ KIND_TO_ENTITY = {
     codes.KIND_CLEANING: "cleaning_event",
     codes.KIND_ERROR: "error_event",
     codes.KIND_FEEDING: "feeding_event",
+    # The feeder's one event entity carries eat_start/eat_over as well.
+    codes.KIND_EATING: "feeding_event",
     # Only the W7H produces this kind, and only it publishes the entity.
     codes.KIND_DRINKING: "drinking_event",
 }
@@ -467,7 +469,8 @@ def apply_derived_state(device: Device, event_type: str, content: dict) -> None:
         if weight is not None:
             device.state["petWeight"] = weight
 
-    elif code.kind == codes.KIND_FEEDING and code.role == codes.ROLE_DONE:
+    elif (code.kind == codes.KIND_FEEDING and code.role == codes.ROLE_DONE
+          and code.done_word == "feeding"):
         device.state["lastFeed"] = _now_iso()
         _accumulate_feed_totals(device, content)
 

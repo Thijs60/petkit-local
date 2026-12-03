@@ -68,3 +68,13 @@ TIMELINE_ENTITIES = [
               icon="mdi:timeline-clock-outline", topic="timeline",
               attributes_path="attributes"),
 ]
+
+#: One page of a day's cards, answering petkit-card's `timeline_page` request
+#: (`ha/timeline.py::build_page`). Its state is the request id. Listed before
+#: the Timeline, which every device keeps as its last entity.
+TIMELINE_PAGE_ENTITIES = [
+    EntityDef(component="sensor", key="timeline_page", name="Timeline page",
+              value_path="req", icon="mdi:timeline-text-outline",
+              topic="timeline_page", attributes_path="attributes",
+              entity_category="diagnostic"),
+]

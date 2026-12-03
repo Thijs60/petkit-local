@@ -31,6 +31,7 @@ from petkit_local.ha.entities.buttons import (
 from petkit_local.ha.entities.camera import CAMERA_ENTITIES
 from petkit_local.ha.entities.events import (
     FEEDER_EVENTS, FOUNTAIN_W7H_EVENTS, LITTER_EVENTS, TIMELINE_ENTITIES,
+    TIMELINE_PAGE_ENTITIES,
 )
 from petkit_local.ha.entities.numbers import (
     FEEDER_CAMERA_NUMBERS, FEEDER_DUAL_NUMBERS, FEEDER_NUMBERS,
@@ -246,7 +247,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # means elsewhere, here it is a physical action behind a label about a
         # consumable, so the button goes and `pack_waste` (model_entities above)
         # says what the code actually does.
-        trailing_entities=(*TIMELINE_ENTITIES,),
+        trailing_entities=(*TIMELINE_PAGE_ENTITIES, *TIMELINE_ENTITIES),
         model_excludes=(
             ("t6", frozenset({"reset_n50"}) | T6_NO_DEODORIZER),
         ),
@@ -301,7 +302,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # measurement with no unit anyone can name, not grams and not a
         # percentage. `battery_installed` reads `batteryPower`, where the device
         # sends `batV`/`ubat`.
-        trailing_entities=(*TIMELINE_ENTITIES,),
+        trailing_entities=(*TIMELINE_PAGE_ENTITIES, *TIMELINE_ENTITIES),
         model_excludes=(
             ("d4sh", frozenset({
                 "food_low", "food_in_bowl", "food_bowl_pct", "battery_installed",
@@ -378,7 +379,7 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
         # names come from the reference integration's CLOUD model, which is
         # PetKit's account-side view of the Bluetooth fountains — a different
         # device generation, not a different spelling.
-        trailing_entities=(*TIMELINE_ENTITIES,),
+        trailing_entities=(*TIMELINE_PAGE_ENTITIES, *TIMELINE_ENTITIES),
         model_excludes=(
             ("w7h", frozenset({
                 # No `workState` in the payload at all. Publishing it meant a

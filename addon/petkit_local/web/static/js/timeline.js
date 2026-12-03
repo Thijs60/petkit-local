@@ -139,6 +139,7 @@ const TL_FILTERS = [
   ['pet', 'Pet'],
   ['toileting', 'Toileting'],
   ['feeding', 'Feeding'],
+  ['eating', 'Eating'],
   ['drinking', 'Drinking'],
   ['cleaning', 'Cleaning'],
   ['health_alert', 'Health Alert'],
@@ -318,6 +319,7 @@ const KIND_TAG = {
   cleaning: 'Cleaning',
   error: 'Alert',
   feeding: 'Feeding',
+  eating: 'Eating',
   // A fountain's kinds. Without these the chip rendered the raw lowercase
   // string, so every W7H row was the one card on the page not in title case.
   drinking: 'Drinking',
