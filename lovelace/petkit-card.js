@@ -44,7 +44,7 @@
  * (`ha/timeline.py::build_page`).
  */
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.3';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -324,7 +324,7 @@ class PetkitCard extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this._filter = 'all';
     this._day = null; // `YYYY-MM-DD`, or null for today
-    this._open = new Set(); // ids of the cards shown open
+    this._expanded = new Set(); // ids of the cards shown open
     this._resetPages();
     this._media = new Map(); // media-source path -> {url, at}
     this._armed = null;
@@ -545,7 +545,13 @@ class PetkitCard extends HTMLElement {
       .join('')}</div>`;
 
     for (const s of shown) html += this._row(s);
-    if (this._loading) html += '<div class="empty">Loading…</div>';
+    // Paging needs a petkit-local with the Timeline Page sensor. Against an
+    // older one there is nothing to answer, so say so instead of offering a
+    // button that times out.
+    const pageable = !!this._st(this._id('sensor', 'timeline_page'));
+    if (!pageable && (this._more || !isToday))
+      html += `<div class="empty">${isToday ? 'Older activity of today' : 'Other days'} need a newer petkit-local (the Timeline Page sensor is missing).</div>`;
+    else if (this._loading) html += '<div class="empty">Loading…</div>';
     else if (this._failed)
       html +=
         '<button class="loadmore" data-loadmore="1">Could not load. Tap to try again.</button>';
@@ -600,7 +606,7 @@ class PetkitCard extends HTMLElement {
     // Closed: time, kind, who and one line, with a small mark when there is a
     // recording to open. Open: the media and the steps as well. Nothing is
     // fetched for a closed card.
-    const open = this._open.has(String(s.id));
+    const open = this._expanded.has(String(s.id));
     const hasMedia = s.m && (hasVideo(s.m) || s.m.still);
     const mark =
       !open && (hasMedia || (s.steps || []).length)
@@ -749,8 +755,8 @@ class PetkitCard extends HTMLElement {
       this._refresh();
     } else if (d.toggle !== undefined) {
       const id = d.toggle;
-      if (this._open.has(id)) this._open.delete(id);
-      else this._open.add(id);
+      if (this._expanded.has(id)) this._expanded.delete(id);
+      else this._expanded.add(id);
       this._refresh(false);
     } else if (d.shift) {
       const base = new Date(`${this._day || ymd(new Date())}T12:00:00`);
@@ -834,13 +840,14 @@ class PetkitCard extends HTMLElement {
     const next = day === today ? null : day;
     if (next === this._day) return;
     this._day = next;
-    this._open.clear();
+    this._expanded.clear();
     this._resetPages();
     this._refresh();
   }
 
   _loadMore() {
     if (this._loading || !this._hass) return;
+    if (!this._st(this._id('sensor', 'timeline_page'))) return; // nothing would answer
     const timeline = this._st(this._id('sensor', 'timeline'));
     const attrs = (timeline && timeline.attributes) || {};
     // Read here rather than off the last render, which a day change precedes.
@@ -862,21 +869,32 @@ class PetkitCard extends HTMLElement {
       this._failed = true;
       this._refresh(false);
     }, PAGE_TIMEOUT_MS);
-    this._hass
-      .callService('mqtt', 'publish', {
-        topic: `petkit-local/${device}/cmd/timeline_page`,
-        payload: JSON.stringify({
-          req: this._req,
-          date: this._day || ymd(new Date()),
-          before,
-          filter: this._filter,
-        }),
-      })
-      .catch(() => {
-        this._loading = false;
-        this._failed = true;
-        this._refresh(false);
-      });
+    this._request(device, 'timeline_page', {
+      req: this._req,
+      date: this._day || ymd(new Date()),
+      before,
+      filter: this._filter,
+    }).catch(() => {
+      this._loading = false;
+      this._failed = true;
+      this._refresh(false);
+    });
+  }
+
+  /** Send petkit-local one of the card's requests (`timeline_page`,
+   * `timeline_pet`). Written to its request text entity where there is one:
+   * `mqtt.publish` is admin-only in Home Assistant, so publishing it ourselves
+   * answered "Unauthorized" to everyone but the owner. An older petkit-local,
+   * without those entities, still gets the publish. */
+  _request(device, name, body) {
+    const payload = JSON.stringify(body);
+    const entity = this._id('text', `${name}_request`);
+    if (this._st(entity))
+      return this._hass.callService('text', 'set_value', { entity_id: entity, value: payload });
+    return this._hass.callService('mqtt', 'publish', {
+      topic: `petkit-local/${device}/cmd/${name}`,
+      payload,
+    });
   }
 
   /** Take our page off the Timeline Page sensor, if it has arrived. Returns
@@ -944,11 +962,7 @@ class PetkitCard extends HTMLElement {
     if (!s || !opts[i]) return;
     const [pets, label] = opts[i];
     this._sheet(false);
-    this._hass
-      .callService('mqtt', 'publish', {
-        topic: `petkit-local/${this._device}/cmd/timeline_pet`,
-        payload: JSON.stringify({ event: s.id, pets }),
-      })
+    this._request(this._device, 'timeline_pet', { event: s.id, pets })
       .then(() => this._toast(`Saved: ${label}`))
       .catch(err => this._toast(`Could not save: ${err.message || err}`));
   }

@@ -13,7 +13,13 @@ from petkit_local.ha.categories import get_entities_for_device
 from petkit_local.ha.discovery import build_discovery_payload
 from petkit_local.ha.entities.events import TIMELINE_ENTITIES
 from petkit_local.ha.publisher import HAPublisher
-from petkit_local.ha.timeline import PET_COMMAND, build_timeline, session_entry
+from petkit_local.ha.timeline import (
+    PAGE_REQUEST,
+    PET_COMMAND,
+    PET_REQUEST,
+    build_timeline,
+    session_entry,
+)
 from tests._fakes import FakeMqttClient
 
 T0 = 1_780_000_000.0
@@ -386,3 +392,29 @@ async def test_a_page_request_is_answered_on_its_own_topic(pet_registry, event_s
     # Junk on an open topic is dropped, not raised.
     for junk in ("not json", "[]", json.dumps({"before": "soon", "date": 5})):
         await pub.publish_timeline_page(DEV, junk)
+
+
+async def test_any_user_can_ask_through_the_request_text_entities(pet_registry, event_store):
+    # mqtt.publish is admin-only in HA; text.set_value on these entities is not,
+    # and HA turns it into a publish on the entity's own command topic.
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    pub = _publisher(reg)
+    pub.pet_registry, pub.event_store = pet_registry, event_store
+    keys = {e.key: e for e in get_entities_for_device(reg.get(DEV))}
+    for suffix in (PAGE_REQUEST, PET_REQUEST):
+        disc = build_discovery_payload(keys[suffix], DEV, "t6", "Box", "SN", "s")
+        assert disc["command_topic"] == f"petkit-local/{DEV}/cmd/{suffix}"
+        assert disc["max"] == 255
+
+    a = (await pet_registry.create("Poppy", device_ids=[DEV]))["id"]
+    event_id = await _visit_in_store(pet_registry, event_store)
+    await pub._commands.handle_command(_Msg(
+        f"petkit-local/{DEV}/cmd/{PET_REQUEST}", json.dumps({"event": event_id, "pets": [a]})))
+    assert (await event_store.get_event(event_id))["pet_id"] == a
+
+    await pub._commands.handle_command(_Msg(
+        f"petkit-local/{DEV}/cmd/{PAGE_REQUEST}", json.dumps({"req": "xyz"})))
+    pages = [json.loads(p) for t, p, kw in pub._client.published
+             if t == f"petkit-local/{DEV}/timeline_page"]
+    assert pages and pages[-1]["req"] == "xyz"

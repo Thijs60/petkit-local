@@ -78,3 +78,19 @@ TIMELINE_PAGE_ENTITIES = [
               topic="timeline_page", attributes_path="attributes",
               entity_category="diagnostic"),
 ]
+
+#: Where petkit-card writes its requests, so that any HA user can make them:
+#: `mqtt.publish` is admin-only, `text.set_value` is not (`ha/timeline.py::
+#: PAGE_REQUEST`). The value written is the same JSON the card used to publish.
+#: Their state topics are for HA's sake only -- the page request shows the last
+#: page answered, the pet request's topic is never published and stays unknown.
+TIMELINE_REQUEST_ENTITIES = [
+    EntityDef(component="text", key="timeline_page_request",
+              name="Timeline page request", value_path="req",
+              icon="mdi:timeline-text-outline", topic="timeline_page",
+              entity_category="diagnostic"),
+    EntityDef(component="text", key="timeline_pet_request",
+              name="Timeline pet request", value_path="event",
+              icon="mdi:paw", topic="timeline_pet",
+              entity_category="diagnostic"),
+]

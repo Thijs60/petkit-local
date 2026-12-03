@@ -70,13 +70,15 @@ EXPECTED_ENTITY_COUNTS = {
     # sensor (`ha/timeline.py`), appended last. The BLE-only K2/K3 get none.
     # The same ones +1 again on 2026-12-03: the diagnostic Timeline Page
     # sensor, which answers petkit-card's day picker and endless scroll.
-    "t3": 48, "t4": 48, "t5": 84, "t6": 90, "t7": 84,
-    "feeder": 27, "feedermini": 27, "d3": 27, "d4": 27, "d4s": 27,
+    # The same ones +2 later that day: the two diagnostic request text entities
+    # petkit-card writes to, because `mqtt.publish` is admin-only in HA.
+    "t3": 50, "t4": 50, "t5": 86, "t6": 92, "t7": 86,
+    "feeder": 29, "feedermini": 29, "d3": 29, "d4": 29, "d4s": 29,
     # 2026-08-12: replaced `enable_feed_video` button with individual switches
     # (feed_picture, eat_video, voice_prompt, voice_disturb_mode, disturb_mode)
     # and added selected_sound number + play_sound button. Net +6.
-    "d4h": 59, "d4sh": 63,
-    "w4": 26, "w5": 26, "ctw2": 26, "ctw3": 26, "w7h": 86,
+    "d4h": 61, "d4sh": 65,
+    "w4": 28, "w5": 28, "ctw2": 28, "ctw3": 28, "w7h": 88,
     "k2": 12, "k3": 12,
 }
 

@@ -35,7 +35,6 @@ MAX_SESSIONS = 20
 
 #: The command suffix petkit-card publishes a "who was this?" correction on:
 #: `petkit-local/{device_id}/cmd/timeline_pet` (`HAPublisher.apply_pet_command`).
-#: Not an entity: nothing in HA needs to show it, and the card is its only user.
 PET_COMMAND = "timeline_pet"
 
 #: petkit-card asks for a page of one day's cards on
@@ -45,6 +44,15 @@ PET_COMMAND = "timeline_pet"
 #: scrolls through a whole day, or opens another one.
 PAGE_COMMAND = "timeline_page"
 PAGE_TOPIC = "timeline_page"
+
+#: The same two requests, arriving as a write to a `text` entity
+#: (`ha/entities/events.py::TIMELINE_REQUEST_ENTITIES`). `mqtt.publish` is an
+#: admin-only action in Home Assistant, so a card that published the commands
+#: itself worked for the owner and answered "Unauthorized" to everyone else in
+#: the household. `text.set_value` is open to any user, and HA turns it into a
+#: publish on the entity's command topic, which ends up here all the same.
+PET_REQUEST = "timeline_pet_request"
+PAGE_REQUEST = "timeline_page_request"
 #: Below HA's 16 KiB attribute limit, with room for the JSON around the list.
 MAX_ATTR_BYTES = 12_000
 

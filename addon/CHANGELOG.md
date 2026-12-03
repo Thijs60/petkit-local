@@ -21,9 +21,17 @@
   Scrolling loads the rest of the day 12 KB at a time, past the sensor's 20
   newest cards. A card asks over HA's MQTT
   (`petkit-local/<id>/cmd/timeline_page`), and the answer arrives on a new
-  diagnostic sensor, Timeline Page. That works for every HA user, while the
-  panel's API is admin-only. On a feeder the numbers are Meals, Eating and
-  Pet seen.
+  diagnostic sensor, Timeline Page. On a feeder the numbers are Meals, Eating
+  and Pet seen.
+- **petkit-card 1.5.3: scrolling and "Who was this?" work for every HA user.**
+  The card published its requests with `mqtt.publish`, which Home Assistant
+  allows only administrators, so anyone else got "Unauthorized". Each device
+  now has two diagnostic text entities, Timeline Page Request and Timeline Pet
+  Request, and the card writes its request to them with `text.set_value`,
+  which any user may call. HA publishes that on the entity's command topic and
+  petkit-local handles it as before. Against an older petkit-local without
+  them, the card still publishes directly. 1.5.2 fixed tapping a card's media,
+  which did nothing since 1.5.0.
 - **petkit-card 1.4.0 works on a feeder.** With `kind: feeder`, or on its own
   for a `petkit_d4…` prefix, the numbers under the camera are feedings and
   pet sightings today instead of toileting, the pill reads "Eating" (from
