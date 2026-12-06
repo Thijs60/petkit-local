@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **A cat's weight no longer jumps on one odd weighing.** Two cats on the scale
+  at once read as one 8 kg cat, and that weighing was averaged into the cat's
+  learned weight, which then no longer matched any of her real visits, so
+  weight matching stopped picking her. A weighing more than the cat's
+  tolerance (300 g by default) from her learned weight is now ignored, and one
+  visit moves it by 20 g at most. Weight guesses are learned too (within the
+  same limits), so a cat the camera seldom recognises is still tracked. At
+  startup every cat's learned weight is rebuilt from the median of her last 90
+  days of solo visits, which heals one that was carried off before.
+- **Each cat gets a Weight sensor** (`sensor.<cat>_weight`): the learned
+  weight, smoothed and without implausible weighings, to chart instead of Last
+  Visit Weight. Last Visit Weight now skips a weighing that cannot be hers.
+- **petkit-card 1.6.0: Turkish, and a picture while the live view connects.**
+  The card follows each user's Home Assistant profile language (English or
+  Turkish; `language:` overrides), including petkit-local's event labels.
+  Until the first live frame arrives, the newest snapshot is shown, marked
+  "Connecting…", instead of a black box.
 - **A cat eating is no longer counted as a meal dispensed.** On a feeder,
   `eat_start`/`eat_over` (and HTTP code 5) were filed under the same kind as
   `feed_over`, so every cat at the bowl, whether finishing an earlier meal or

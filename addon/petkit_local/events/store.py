@@ -956,8 +956,31 @@ class EventStore:
                 out.append(pet["id"])
         return out
 
-    async def pet_visit_stats(self, pet_id: int, now: float | None = None) -> dict[str, Any]:
+    async def pet_solo_visits(self, pet_id: int, since: float | None = None,
+                              limit: int = 1000) -> list[dict[str, Any]]:
+        """A pet's toilet reports from visits it made ALONE, oldest first.
+
+        The rows its weight is learned from (`ai/pets.py::relearn_weights`): a
+        visit two cats made together weighs both, which is neither cat's
+        weight. Every report is returned, weighed or not; the caller reads the
+        weight with `ai/pets.py::visit_weight`.
+        """
+        q = select(Event).where(Event.pet_id == pet_id, Event.co_pet_id.is_(None),
+                                Event.event_kind == codes.KIND_TOILET)
+        if since is not None:
+            q = q.where(Event.ts >= since)
+        async with self._read() as session:
+            rows = (await session.scalars(q.order_by(Event.ts.desc()).limit(limit))).all()
+        return [r.as_dict() for r in reversed(rows)]
+
+    async def pet_visit_stats(self, pet_id: int, now: float | None = None,
+                              plausible: Any = None) -> dict[str, Any]:
         """Aggregate stats backing one pet's virtual HA device.
+
+        `plausible(grams) -> bool`, when given, decides which weighings count
+        as this cat's: Last Visit Weight is then the newest solo visit whose
+        weight passes it, so two cats on the scale at once (8 kg) or a paw on
+        the edge (1 kg) does not become the cat's weight.
 
         Returns `{last_visit_ts, visits_today, last_visit_weight,
         last_visit_duration, last_device_id, last_visit_attribution}`, every value None/0 for a pet
@@ -989,11 +1012,21 @@ class EventStore:
             # Two cats weigh in together, so a shared visit's weight is
             # neither cat's: the last weight is the last visit made alone.
             weighed = latest
-            if latest and latest.get("co_pet_id") is not None:
-                solo = await session.scalar(
+            if latest and (latest.get("co_pet_id") is not None or plausible is not None):
+                weighed = None
+                solos = (await session.scalars(
                     select(Event).where(*visit, Event.co_pet_id.is_(None))
-                    .order_by(Event.ts.desc()).limit(1))
-                weighed = solo.as_dict() if solo else None
+                    .order_by(Event.ts.desc()).limit(50))).all()
+                for solo in solos:
+                    row = solo.as_dict()
+                    content = _json_dict(row.get("content_json"))
+                    try:
+                        grams = float(content.get("pet_weight", content.get("petWeight")))
+                    except (TypeError, ValueError):
+                        continue
+                    if grams > 0 and (plausible is None or plausible(grams)):
+                        weighed = row
+                        break
             if latest:
                 device_id = latest.get("device_id")
                 last_visit_ts = latest.get("ts")
@@ -1057,3 +1090,12 @@ class EventStore:
             if device_id in ids:
                 out.append(p)
         return out
+
+
+def _json_dict(raw: Any) -> dict:
+    """A JSON object column as a dict; anything else as {}."""
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}

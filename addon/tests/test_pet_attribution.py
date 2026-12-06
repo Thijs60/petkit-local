@@ -14,7 +14,12 @@ import json
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from petkit_local.ai.pets import DEFAULT_WEIGHT_TOLERANCE_G, WEIGHT_EWMA_ALPHA
+from petkit_local.ai.pets import (
+    DEFAULT_WEIGHT_TOLERANCE_G,
+    MAX_WEIGHT_STEP_G,
+    WEIGHT_EWMA_ALPHA,
+    next_weight,
+)
 from petkit_local.devices.registry import DeviceRegistry
 from petkit_local.events.migrations import backfill_event_rows
 from petkit_local.ha.discovery import build_discovery_payload
@@ -214,19 +219,72 @@ async def test_a_certain_visit_teaches_the_reference_weight(pet_registry):
     assert (await pet_registry.get(isk))["learned_weight"] == expected
 
 
-async def test_a_weight_guess_teaches_nothing(pet_registry):
+async def test_a_weight_guess_teaches_a_little(pet_registry):
+    # A cat the camera rarely recognises must still be learned; a guess is
+    # inside the cat's tolerance by definition and moves it 20 g at most.
     _, pop = await _cats(pet_registry)
     await pet_registry.record(_visit("s:10", weight=4000))
-    assert (await pet_registry.get(pop))["learned_weight"] is None
+    assert (await pet_registry.get(pop))["learned_weight"] == 3920
 
 
-async def test_a_correction_teaches_the_pet_it_names(pet_registry, event_store):
-    isk, _ = await _cats(pet_registry)
+async def test_a_correction_teaches_the_pet_it_names_a_plausible_weight(pet_registry,
+                                                                        event_store):
+    isk, pop = await _cats(pet_registry)
     await pet_registry.record(_visit("s:10", weight=4250))  # between the cats: nobody
-    anchor = (await event_store.all_events())[0]
-    await pet_registry.reassign(anchor["id"], isk)
-    assert (await pet_registry.get(isk))["learned_weight"] == round(
-        4600 + WEIGHT_EWMA_ALPHA * (4250 - 4600), 1)
+    await pet_registry.record(_visit("s:11", weight=3850, related="s2", ts=T0 + 60))
+    first, second = (await event_store.all_events())[:2]
+    # 350 g from her: the user's word names the visit, not her weight.
+    await pet_registry.reassign(first["id"], isk)
+    assert (await pet_registry.get(isk))["learned_weight"] is None
+    learned_before = (await pet_registry.get(pop))["learned_weight"]  # the guess's
+    await pet_registry.reassign(second["id"], pop)
+    assert (await pet_registry.get(pop))["learned_weight"] == round(
+        next_weight(learned_before, 3850, DEFAULT_WEIGHT_TOLERANCE_G), 1)
+
+
+def test_a_weighing_far_from_the_cat_is_not_learned_and_a_step_is_capped():
+    # Two cats on the scale read as one 8 kg cat: not this cat's weight.
+    assert next_weight(4600, 8100, DEFAULT_WEIGHT_TOLERANCE_G) is None
+    assert next_weight(4600, 1200, DEFAULT_WEIGHT_TOLERANCE_G) is None
+    # Within tolerance, a cat's weight still moves no more than one step.
+    assert next_weight(4600, 4890, DEFAULT_WEIGHT_TOLERANCE_G) == 4600 + MAX_WEIGHT_STEP_G
+    assert next_weight(4600, 4310, DEFAULT_WEIGHT_TOLERANCE_G) == 4600 - MAX_WEIGHT_STEP_G
+    assert next_weight(4600, 4650, DEFAULT_WEIGHT_TOLERANCE_G) == 4610
+    assert next_weight(None, 4500, DEFAULT_WEIGHT_TOLERANCE_G) == 4500
+
+
+async def test_an_8_kg_face_visit_does_not_move_the_cat(pet_registry):
+    isk, _ = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=8100, pet_ref=isk))
+    assert (await pet_registry.get(isk))["learned_weight"] is None  # still the 4.6 kg set
+
+
+async def test_relearning_heals_a_weight_carried_off_by_one_odd_weighing(pet_registry):
+    isk, _ = await _cats(pet_registry)
+    # How it went before the check: one 8.1 kg visit pulled 4.6 kg to 5.3 kg,
+    # after which none of her real weighings were within reach any more.
+    await pet_registry.update(isk, learned_weight=5300)
+    for i, w in enumerate([4580, 4620, 8100, 4600, 4570, 4610, 4590]):
+        await pet_registry.record(_visit(f"s:{i}", weight=w, pet_ref=isk, related=f"r{i}",
+                                         ts=T0 + i * 3600))
+    assert await pet_registry.relearn_weights(now=T0 + 86400) == 1
+    learned = (await pet_registry.get(isk))["learned_weight"]
+    assert abs(learned - 4600) <= 20, learned
+    # A second run finds nothing to change.
+    assert await pet_registry.relearn_weights(now=T0 + 86400) == 0
+
+
+async def test_last_visit_weight_skips_an_implausible_weighing(pet_registry, event_store):
+    isk, _ = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:1", weight=4590, pet_ref=isk, related="a", ts=T0))
+    await pet_registry.record(_visit("s:2", weight=8100, pet_ref=isk, related="b",
+                                     ts=T0 + 600))
+    pet = await pet_registry.get(isk)
+    stats = await event_store.pet_visit_stats(isk, now=T0 + 900,
+                                              plausible=pet_registry.plausible_weight(pet))
+    assert stats["last_visit_weight"] == 4590
+    raw = await event_store.pet_visit_stats(isk, now=T0 + 900)
+    assert raw["last_visit_weight"] == 8100
 
 
 # --- two cats at once ----------------------------------------------------------

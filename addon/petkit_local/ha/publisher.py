@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from petkit_local.ai.pets import reference_weight, weight_tolerance
 from petkit_local.devices import defaults
 from petkit_local.devices.base import Device
 from petkit_local.devices.registry import DeviceRegistry
@@ -657,7 +658,9 @@ class HAPublisher:
         """
         if not self._client or not self._connected:
             return
-        stats = await store.pet_visit_stats(pet["id"])
+        ref, tolerance = reference_weight(pet), weight_tolerance(pet)
+        stats = await store.pet_visit_stats(
+            pet["id"], plausible=lambda g: ref is None or abs(g - ref) <= tolerance)
 
         last_device_used = ""
         if stats.get("last_device_id") is not None:
@@ -674,6 +677,10 @@ class HAPublisher:
                 "lastVisit": last_visit_iso,
                 "visitsToday": stats.get("visits_today", 0),
                 "lastVisitWeight": stats.get("last_visit_weight"),
+                # The learned reference: every plausible weighing folded in,
+                # moving 20 g a visit at most (`ai/pets.py::next_weight`).
+                # This is the one to chart; Last Visit Weight is one reading.
+                "weight": round(ref) if ref is not None else None,
                 "lastVisitDuration": stats.get("last_visit_duration"),
                 "lastDeviceUsed": last_device_used,
                 # How the last visit was attributed, exposed as attributes on

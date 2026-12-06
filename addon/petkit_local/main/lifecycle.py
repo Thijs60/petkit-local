@@ -112,6 +112,12 @@ async def start_background(services: Services, app_instance: web.Application) ->
     # Same idea for events: re-derive event_kind/parent_event on rows stored
     # before those were understood, so old sessions group correctly.
     await backfill_event_rows(event_store)
+    # And the cats' learned weights, so one carried off by an odd weighing
+    # before the plausibility check existed heals itself (`ai/pets.py`).
+    try:
+        await pet_registry.relearn_weights()
+    except Exception:
+        log.warning("Could not relearn the pets' weights", exc_info=True)
 
     # Both registries are constructed before the loop exists (nothing is
     # started in their constructors); this hands them the running loop so

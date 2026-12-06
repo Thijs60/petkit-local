@@ -30,6 +30,16 @@
  *   more: [deodorize, level_litter, reset, pause, resume]
  *   kind: feeder                              # litter (default) or feeder; a `petkit_d4…`
  *                                             # prefix is a feeder without saying so
+ *   language: tr                              # en or tr; default: each user's own
+ *                                             # Home Assistant profile language
+ *
+ * English and Turkish. Each person sees the card in the language set in their
+ * own Home Assistant profile, so a Turkish and an English speaker can share one
+ * dashboard; petkit-local's event labels are translated in the card (`tl()`).
+ *
+ * While the live view connects -- the device only streams while someone
+ * watches, and the first frame takes a few seconds -- the newest snapshot is
+ * shown in its place, marked "Connecting…".
  *
  * A feeder gets its own numbers (meals dispensed, eating and pet visits, not
  * toileting), an "Eating" pill instead of "Cat inside", and feeder buttons by
@@ -39,12 +49,13 @@
  * date picker for the others. Its cards start closed (time, kind and one line)
  * and open on a tap to show their media and steps. The sensor only holds the
  * newest cards, so the rest of a day is asked for page by page as the list is
- * scrolled: the card publishes `petkit-local/<device>/cmd/timeline_page` and
- * reads the answer off `sensor.<prefix>_timeline_page`
+ * scrolled: the card writes its request to `text.<prefix>_timeline_page_request`
+ * (any HA user may; `mqtt.publish` is admin-only) and reads the answer off
+ * `sensor.<prefix>_timeline_page`
  * (`ha/timeline.py::build_page`).
  */
 
-const VERSION = '1.5.3';
+const VERSION = '1.6.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -70,6 +81,236 @@ const BUTTONS = {
   reset_desiccant: { name: 'Reset desiccant', icon: 'mdi:water-off-outline', confirm: true },
   play_sound: { name: 'Play sound', icon: 'mdi:volume-high' },
 };
+
+// --- language ----------------------------------------------------------------
+//
+// English, or Turkish. The card follows the language each Home Assistant user
+// picked in their own profile, so two people on one dashboard each read their
+// own; `language: tr` (or `en`) in the card's config overrides that.
+//
+// UI strings are looked up whole. What petkit-local writes into the Timeline
+// (kinds, event labels, facts) is English and built from a small vocabulary --
+// "Auto cleaning completed", "spent 52s · weighed 4.60 kg" -- so `tl()`
+// translates it phrase by phrase, which works because Turkish keeps the same
+// word order for these. Anything it does not know is left in English.
+const LANGS = ['en', 'tr'];
+let LANG = 'en';
+
+const TR = {
+  // controls
+  Scoop: 'Temizle',
+  Pack: 'Paketle',
+  Light: 'Işık',
+  Deodorize: 'Koku gider',
+  'Level litter': 'Kumu düzle',
+  'Reset drum': 'Tamburu sıfırla',
+  Pause: 'Duraklat',
+  Resume: 'Devam et',
+  'Open door': 'Kapıyı aç',
+  'Power on': 'Aç',
+  'Power off': 'Kapat',
+  Feed: 'Mama ver',
+  'Hopper 1': 'Hazne 1',
+  'Hopper 2': 'Hazne 2',
+  'Cancel feed': 'Beslemeyi iptal et',
+  'Food refilled': 'Mama dolduruldu',
+  'Reset desiccant': 'Nem alıcıyı sıfırla',
+  'Play sound': 'Ses çal',
+  More: 'Daha fazla',
+  Settings: 'Ayarlar',
+  'Tap again': 'Tekrar dokunun',
+  // status and numbers
+  'Cat inside': 'Kedi içeride',
+  'pill:Eating': 'Yemek yiyor',
+  Offline: 'Çevrimdışı',
+  'Connecting…': 'Bağlanıyor…',
+  'Device is offline. Check its Wi-Fi and petkit-local.':
+    "Cihaz çevrimdışı. Wi-Fi bağlantısını ve petkit-local'i kontrol edin.",
+  time: 'kez',
+  times: 'kez',
+  s: 'sn',
+  Toileting: 'Tuvalet',
+  'Toileting today': 'Bugün tuvalet',
+  'Avg duration': 'Ort. süre',
+  Meals: 'Öğün',
+  'Meals today': 'Bugünkü öğün',
+  Eating: 'Yemek',
+  'Pet seen': 'Kedi görüldü',
+  // the list
+  Activity: 'Etkinlik',
+  All: 'Tümü',
+  Pet: 'Hayvan',
+  Cleaning: 'Temizlik',
+  Feeding: 'Besleme',
+  Drinking: 'Su içme',
+  Health: 'Sağlık',
+  Alert: 'Uyarı',
+  Today: 'Bugün',
+  Yesterday: 'Dün',
+  'Previous day': 'Önceki gün',
+  'Next day': 'Sonraki gün',
+  'Pick a day': 'Gün seç',
+  'Loading…': 'Yükleniyor…',
+  'Could not load. Tap to try again.': 'Yüklenemedi. Tekrar denemek için dokunun.',
+  'Show more': 'Daha fazla göster',
+  'No activity yet.': 'Henüz etkinlik yok.',
+  'No activity this day.': 'Bu gün etkinlik yok.',
+  'Older activity of today needs a newer petkit-local (the Timeline Page sensor is missing).':
+    'Bugünün eski etkinlikleri için daha yeni bir petkit-local gerekiyor (Timeline Page sensörü yok).',
+  'Other days need a newer petkit-local (the Timeline Page sensor is missing).':
+    'Diğer günler için daha yeni bir petkit-local gerekiyor (Timeline Page sensörü yok).',
+  'by weight': 'ağırlığa göre',
+  corrected: 'düzeltildi',
+  'Who was this?': 'Bu kimdi?',
+  Nobody: 'Hiç kimse',
+  'Saved: {x}': 'Kaydedildi: {x}',
+  'Could not save: {x}': 'Kaydedilemedi: {x}',
+  // media
+  'Check waste': 'Dışkıyı kontrol et',
+  'Open media': 'Medyayı aç',
+  'Open recording': 'Kaydı aç',
+  Timelapse: 'Hızlandırılmış',
+  Playback: 'Kayıt',
+  Close: 'Kapat',
+  Previous: 'Önceki',
+  Next: 'Sonraki',
+  'This media is not available (yet).': 'Bu medya (henüz) mevcut değil.',
+  processing: 'işleniyor',
+};
+
+/** A UI string in the card's language. `ctx` picks a variant where one
+ * English word needs two translations ("Eating" the pill, "Eating" the count),
+ * `{x}` in the string is replaced by `x`. */
+function t(str, ctx = '', x = '') {
+  let out = str;
+  if (LANG === 'tr') out = TR[`${ctx}:${str}`] ?? TR[str] ?? str;
+  return out.replace('{x}', x);
+}
+
+// petkit-local's Timeline vocabulary, longest first when matched. Keys are
+// matched case-insensitively and as whole words.
+const TL_TR = {
+  'toilet visit': 'tuvalet ziyareti',
+  toilet: 'tuvalet',
+  appeared: 'göründü',
+  motion: 'hareket',
+  system: 'sistem',
+  'pet detected': 'hayvan algılandı',
+  'pet entered': 'hayvan girdi',
+  'pet left the area': 'hayvan alandan ayrıldı',
+  'pet left': 'hayvan çıktı',
+  'pet nearby': 'hayvan yakında',
+  'motion detected': 'hareket algılandı',
+  'detection result': 'algılama sonucu',
+  'weight check': 'ağırlık kontrolü',
+  'recording event': 'kayıt olayı',
+  'state update': 'durum güncellemesi',
+  'config requested': 'ayar istendi',
+  'upload requested': 'yükleme istendi',
+  'error cleared': 'hata giderildi',
+  error: 'hata',
+  'bin full': 'atık kutusu dolu',
+  'hall sensor': 'hall sensörü',
+  'work started': 'çalışma başladı',
+  'work paused': 'çalışma duraklatıldı',
+  'work resumed': 'çalışma devam etti',
+  'mechanism started': 'mekanizma başladı',
+  'mechanism step': 'mekanizma adımı',
+  'motor stop requested': 'motor durdurma istendi',
+  'motor stop paused': 'motor durdurma duraklatıldı',
+  'motor stop resumed': 'motor durdurma devam etti',
+  'feeding cancelled': 'besleme iptal edildi',
+  'feeding started': 'besleme başladı',
+  'eating started': 'yemek başladı',
+  'drinking started': 'su içme başladı',
+  'light on': 'ışık açıldı',
+  'light off': 'ışık kapandı',
+  'reset max deodorant': 'koku giderici tam sıfırlama',
+  'reset deodorant': 'koku giderici sıfırlama',
+  'deodorant reset': 'koku giderici sıfırlama',
+  'odor removal': 'koku giderme',
+  deodorizing: 'koku giderme',
+  'light cycle': 'ışık döngüsü',
+  'litter correction': 'kum düzeltme',
+  'litter level corrected': 'kum seviyesi düzeltildi',
+  'litter emptied': 'kum boşaltıldı',
+  'litter empty': 'kum boşaltma',
+  'melt cycle': 'eritme döngüsü',
+  'changing the water': 'su değişimi',
+  'water change': 'su değişimi',
+  cleaning: 'temizlik',
+  dumping: 'boşaltma',
+  resetting: 'sıfırlama',
+  reset: 'sıfırlama',
+  leveling: 'düzleme',
+  calibrating: 'kalibrasyon',
+  maintenance: 'bakım',
+  bagging: 'torbalama',
+  flushing: 'yıkama',
+  flush: 'yıkama',
+  refilling: 'doldurma',
+  refill: 'doldurma',
+  drinking: 'su içme',
+  eating: 'yemek',
+  feeding: 'besleme',
+  alert: 'uyarı',
+  'manual (app)': 'manuel (uygulama)',
+  'manual (button)': 'manuel (düğme)',
+  manual: 'manuel',
+  auto: 'otomatik',
+  periodic: 'periyodik',
+  scheduled: 'planlı',
+  'stopped (bin full)': 'durduruldu (atık kutusu dolu)',
+  'canceled (kitten mode)': 'iptal edildi (yavru modu)',
+  'blocked (outlet obstructed)': 'tıkandı (çıkış engellendi)',
+  'failed (nothing dispensed)': 'başarısız (mama çıkmadı)',
+  'failed (empty run)': 'başarısız (boş çalışma)',
+  'skipped (hoppers empty)': 'atlandı (hazneler boş)',
+  'skipped (bowl not empty)': 'atlandı (kase boş değil)',
+  completed: 'tamamlandı',
+  terminated: 'sonlandırıldı',
+  failed: 'başarısız',
+  canceled: 'iptal edildi',
+  cancelled: 'iptal edildi',
+  done: 'bitti',
+  started: 'başladı',
+  paused: 'duraklatıldı',
+  resumed: 'devam etti',
+  waste: 'dışkı',
+  yowled: 'miyavladı',
+  event: 'olay',
+  mode: 'mod',
+  result: 'sonuç',
+};
+const TL_RE = new RegExp(
+  `(?<![A-Za-z])(${Object.keys(TL_TR)
+    .sort((a, b) => b.length - a.length)
+    .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})(?![A-Za-z])`,
+  'gi',
+);
+const TL_FACTS = [
+  [/^spent (\d+)s$/i, '$1 sn kaldı'],
+  [/^weighed ([\d.]+) kg$/i, '$1 kg'],
+  [/^yowled (\d+)s$/i, '$1 sn miyavladı'],
+  [/^litter ([\d.]+)%$/i, 'kum %$1'],
+];
+
+/** Text petkit-local wrote (a kind, an event label, a card's facts) in the
+ * card's language. Facts are " · "-separated; each keeps its capitalisation. */
+function tl(text) {
+  if (LANG !== 'tr' || !text) return text || '';
+  return String(text)
+    .split(' · ')
+    .map(part => {
+      let out = null;
+      for (const [re, to] of TL_FACTS) if (re.test(part)) out = part.replace(re, to);
+      if (out === null) out = part.replace(TL_RE, m => TL_TR[m.toLowerCase()]);
+      const up = part[0] && part[0] !== part[0].toLowerCase();
+      return up ? out[0].toLocaleUpperCase('tr') + out.slice(1) : out;
+    })
+    .join(' · ');
+}
 
 // Per device kind: default buttons, the "someone is here" sensor and its pill,
 // and the two numbers under the camera (read from the timeline's `today`).
@@ -113,6 +354,19 @@ const CHIPS = [
   ['health_alert', 'Health'],
   ['fault', 'Alert'],
 ];
+
+/** The first <video> under `root`, through any shadow roots. */
+function deepVideo(root) {
+  const stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n) continue;
+    if (n.tagName === 'VIDEO') return n;
+    if (n.shadowRoot) stack.push(n.shadowRoot);
+    for (const c of n.children || []) stack.push(c);
+  }
+  return null;
+}
 
 // The data-* attributes a click acts on; anything else (an <img>'s data-path)
 // is passed over so the tap reaches the button around it.
@@ -190,6 +444,11 @@ const CARD_CSS = `
   ha-card { overflow: hidden; padding-bottom: 8px; }
   .cam { position: relative; }
   .cam > * { display: block; }
+  .poster { position: absolute; inset: 0; z-index: 1; transition: opacity .4s; pointer-events: none; }
+  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .poster span { position: absolute; bottom: 8px; right: 8px; font-size: 12px; padding: 2px 10px;
+    border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; }
+  .poster.gone { opacity: 0; }
   .chips-top { position: absolute; top: 8px; left: 8px; display: flex; gap: 6px; z-index: 1; }
   .pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff; }
   .pill.warn { background: var(--warning-color, #ff9800); }
@@ -357,6 +616,12 @@ class PetkitCard extends HTMLElement {
     if (this._camCard) this._camCard.hass = hass;
     if (!this._config) return;
     if (this._takePage()) this._sig = null; // a page arrived: draw it
+    const lang = LANG;
+    this._useLang();
+    if (lang !== LANG) {
+      this._sig = null;
+      if (this._portal) this._renderPortal();
+    }
     this._render();
   }
 
@@ -476,9 +741,34 @@ class PetkitCard extends HTMLElement {
       card.hass = this._hass;
       this._camCard = card;
       this._cam.prepend(card);
+      if (cfg.camera_view === 'live') this._posterUntilLive(card);
     } catch (err) {
       console.warn('petkit-card: camera card failed', err);
     }
+  }
+
+  /** The device only starts streaming when someone watches, and its first
+   * frame takes seconds to reach the browser. Until then, show the newest
+   * snapshot over the live view, marked as such, instead of a black box. */
+  _posterUntilLive(card) {
+    const snap = this._st(this._id('image', 'last_snapshot'));
+    const src = snap && snap.attributes && snap.attributes.entity_picture;
+    if (!src) return;
+    const poster = document.createElement('div');
+    poster.className = 'poster';
+    poster.innerHTML = `<img alt="" src="${esc(src)}"><span>${esc(this._t('Connecting…'))}</span>`;
+    this._cam.prepend(poster);
+    const started = Date.now();
+    const done = () => {
+      clearInterval(timer);
+      poster.classList.add('gone');
+      setTimeout(() => poster.remove(), 500);
+    };
+    // Media events do not leave a shadow root, so look for the playing video.
+    const timer = setInterval(() => {
+      const v = deepVideo(card);
+      if ((v && v.readyState >= 2 && v.currentTime > 0) || Date.now() - started > 20000) done();
+    }, 250);
   }
 
   _renderBody() {
@@ -516,15 +806,16 @@ class PetkitCard extends HTMLElement {
     let html = '';
     // Pills on the camera, like the app's status under the title.
     let pills = '';
-    if (this._offline()) pills += '<span class="pill">Offline</span>';
+    if (this._offline()) pills += `<span class="pill">${t('Offline')}</span>`;
     if (occupied && occupied.state === 'on')
-      pills += `<span class="pill warn">${esc(presenceLabel)}</span>`;
+      pills += `<span class="pill warn">${esc(t(presenceLabel, 'pill'))}</span>`;
     this._setPills(pills);
 
     if (this._offline()) {
-      html += this._banner('mdi:alert', 'Device is offline. Check its Wi-Fi and petkit-local.');
+      html += this._banner('mdi:alert', t('Device is offline. Check its Wi-Fi and petkit-local.'));
     }
-    if (err && !BAD.includes(err.state)) html += this._banner('mdi:alert-circle', err.state, 'err');
+    if (err && !BAD.includes(err.state))
+      html += this._banner('mdi:alert-circle', tl(err.state), 'err');
 
     html += this._dayRow();
 
@@ -532,15 +823,15 @@ class PetkitCard extends HTMLElement {
       .stats(summary, isToday ? ' today' : '')
       .map(
         ([value, unit, label]) =>
-          `<div class="stat"><b>${esc(value)}</b><small>${esc(unit)}</small><div>${esc(label)}</div></div>`,
+          `<div class="stat"><b>${esc(value)}</b><small>${esc(t(unit))}</small><div>${esc(t(label))}</div></div>`,
       )
       .join('')}</div>`;
 
     const chips = CHIPS.filter(([k]) => k === 'all' || counts[k] || k === this._filter);
-    html += `<h3>Activity</h3><div class="chips">${chips
+    html += `<h3>${t('Activity')}</h3><div class="chips">${chips
       .map(
         ([k, label]) =>
-          `<button class="chip${k === this._filter ? ' on' : ''}" data-filter="${k}">${label}<span>${counts[k] || 0}</span></button>`,
+          `<button class="chip${k === this._filter ? ' on' : ''}" data-filter="${k}">${esc(t(label))}<span>${counts[k] || 0}</span></button>`,
       )
       .join('')}</div>`;
 
@@ -550,14 +841,18 @@ class PetkitCard extends HTMLElement {
     // button that times out.
     const pageable = !!this._st(this._id('sensor', 'timeline_page'));
     if (!pageable && (this._more || !isToday))
-      html += `<div class="empty">${isToday ? 'Older activity of today' : 'Other days'} need a newer petkit-local (the Timeline Page sensor is missing).</div>`;
-    else if (this._loading) html += '<div class="empty">Loading…</div>';
+      html += `<div class="empty">${t(
+        isToday
+          ? 'Older activity of today needs a newer petkit-local (the Timeline Page sensor is missing).'
+          : 'Other days need a newer petkit-local (the Timeline Page sensor is missing).',
+      )}</div>`;
+    else if (this._loading) html += `<div class="empty">${t('Loading…')}</div>`;
     else if (this._failed)
-      html +=
-        '<button class="loadmore" data-loadmore="1">Could not load. Tap to try again.</button>';
-    else if (this._more) html += '<button class="loadmore" data-loadmore="1">Show more</button>';
+      html += `<button class="loadmore" data-loadmore="1">${t('Could not load. Tap to try again.')}</button>`;
+    else if (this._more)
+      html += `<button class="loadmore" data-loadmore="1">${t('Show more')}</button>`;
     else if (!shown.length)
-      html += `<div class="empty">${isToday ? 'No activity yet.' : 'No activity this day.'}</div>`;
+      html += `<div class="empty">${t(isToday ? 'No activity yet.' : 'No activity this day.')}</div>`;
     this._root.innerHTML = html;
     this._loadThumbs();
     this._watchVideos();
@@ -570,12 +865,12 @@ class PetkitCard extends HTMLElement {
     const today = ymd(new Date());
     const day = this._day || today;
     const label = this._isToday()
-      ? 'Today'
+      ? t('Today')
       : this._dayLabel(new Date(`${day}T12:00:00`).getTime() / 1000);
     return `<div class="dayrow">
-      <button class="nav" data-shift="-1" aria-label="Previous day"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
-      <label class="dpick"><ha-icon icon="mdi:calendar"></ha-icon>${esc(label)}<input class="date" type="date" max="${today}" value="${day}" aria-label="Pick a day"></label>
-      <button class="nav" data-shift="1" aria-label="Next day"${this._isToday() ? ' disabled' : ''}><ha-icon icon="mdi:chevron-right"></ha-icon></button>
+      <button class="nav" data-shift="-1" aria-label="${t('Previous day')}"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
+      <label class="dpick"><ha-icon icon="mdi:calendar"></ha-icon>${esc(label)}<input class="date" type="date" max="${today}" value="${day}" aria-label="${t('Pick a day')}"></label>
+      <button class="nav" data-shift="1" aria-label="${t('Next day')}"${this._isToday() ? ' disabled' : ''}><ha-icon icon="mdi:chevron-right"></ha-icon></button>
     </div>`;
   }
 
@@ -594,13 +889,13 @@ class PetkitCard extends HTMLElement {
   }
 
   _row(s) {
-    const by = s.by === 'weight' ? 'by weight' : s.by === 'manual' ? 'corrected' : '';
+    const by = t(s.by === 'weight' ? 'by weight' : s.by === 'manual' ? 'corrected' : '');
     const tag = s.pet && by ? `<span class="tag">${by}</span>` : '';
     let pet = s.pet ? `<b>${esc(s.pet)}</b>` : '';
     // On a visit the name is the "who was this?" picker, like the panel's.
     if (s.pids && this._pets.length && this._device != null) {
       const ref = this._refs.push(s) - 1;
-      pet = `<button class="who${s.pet ? '' : ' none'}" data-who="${ref}">${pet || 'Who was this?'}<ha-icon icon="mdi:menu-down"></ha-icon></button>`;
+      pet = `<button class="who${s.pet ? '' : ' none'}" data-who="${ref}">${pet || t('Who was this?')}<ha-icon icon="mdi:menu-down"></ha-icon></button>`;
     }
     pet += tag;
     // Closed: time, kind, who and one line, with a small mark when there is a
@@ -616,16 +911,16 @@ class PetkitCard extends HTMLElement {
       ? (s.steps || [])
           .map(
             st => `<div class="step"><span>${esc(this._time(st.ts, true))}</span><div>
-          <span class="lbl">${esc(st.label)}</span>${st.m ? `<div class="tiles">${this._stepTiles(st.m)}</div>` : ''}</div></div>`,
+          <span class="lbl">${esc(tl(st.label))}</span>${st.m ? `<div class="tiles">${this._stepTiles(st.m)}</div>` : ''}</div></div>`,
           )
           .join('')
       : '';
     return `<div class="row fold${open ? ' open' : ''}" data-toggle="${esc(s.id)}">
       <div class="time">${esc(this._time(s.ts))}</div>
       <div class="what">
-        <div class="head ${s.kind === 'error' ? 'kind-error' : ''}"><ha-icon icon="${esc(s.icon)}"></ha-icon>${esc(s.tag)}${pet}${mark}<ha-icon class="chev" icon="mdi:chevron-down"></ha-icon></div>
+        <div class="head ${s.kind === 'error' ? 'kind-error' : ''}"><ha-icon icon="${esc(s.icon)}"></ha-icon>${esc(tl(s.tag))}${pet}${mark}<ha-icon class="chev" icon="mdi:chevron-down"></ha-icon></div>
         ${open && s.m ? this._hero(s.m) : ''}
-        <div class="sub">${esc(s.title)}</div>
+        <div class="sub">${esc(tl(s.title))}</div>
       </div>
     </div>${steps ? `<div class="steps">${steps}</div>` : ''}`;
   }
@@ -647,7 +942,7 @@ class PetkitCard extends HTMLElement {
       face = `<video data-path="${esc(m.lapse || m.full)}" muted preload="metadata" playsinline></video>`;
     }
     const play = hasVideo(m) ? '<ha-icon icon="mdi:play-circle"></ha-icon>' : '';
-    return `<button class="hero" data-media="${ref}" data-mode="video" aria-label="Open recording">${face}${play}</button>`;
+    return `<button class="hero" data-media="${ref}" data-mode="video" aria-label="${t('Open recording')}">${face}${play}</button>`;
   }
 
   // A cleaning step, like the panel: its recording, and its waste photos as a
@@ -681,8 +976,8 @@ class PetkitCard extends HTMLElement {
     else if (still) face = `<img data-path="${esc(still)}" alt="">`;
     const play = !gallery && (video || m.wait) ? '<ha-icon icon="mdi:play-circle"></ha-icon>' : '';
     const n = gallery && m[mode].length > 1 ? `<span class="n">${m[mode].length}</span>` : '';
-    return `<button class="thumb" data-media="${ref}" data-mode="${mode}" aria-label="${esc(cap || 'Open media')}">
-      ${face}${play}${n}${cap ? `<span class="cap">${esc(cap)}</span>` : ''}</button>`;
+    return `<button class="thumb" data-media="${ref}" data-mode="${mode}" aria-label="${esc(t(cap || 'Open media'))}">
+      ${face}${play}${n}${cap ? `<span class="cap">${esc(t(cap))}</span>` : ''}</button>`;
   }
 
   _renderPortal() {
@@ -695,14 +990,14 @@ class PetkitCard extends HTMLElement {
       .join('');
     root.querySelector('.bar').innerHTML =
       bar +
-      `<button class="act more" data-more="1"><ha-icon icon="mdi:chevron-up"></ha-icon>More</button>`;
+      `<button class="act more" data-more="1"><ha-icon icon="mdi:chevron-up"></ha-icon>${t('More')}</button>`;
     const more = this._config.more
       .map(a => this._action(a))
       .filter(a => a.exists)
       .map(a => this._actButton(a, off))
       .join('');
     const settings = this._config.settings_path
-      ? `<button class="act" data-nav="${esc(this._config.settings_path)}"><ha-icon icon="mdi:cog"></ha-icon>Settings</button>`
+      ? `<button class="act" data-nav="${esc(this._config.settings_path)}"><ha-icon icon="mdi:cog"></ha-icon>${t('Settings')}</button>`
       : '';
     root.querySelector('.sheet.more').innerHTML =
       `<div class="grab"></div><div class="grid">${more}${settings}</div>`;
@@ -712,7 +1007,7 @@ class PetkitCard extends HTMLElement {
   _actButton(a, off) {
     const armed = this._armed === a.entity;
     return `<button class="act${armed ? ' armed' : ''}" data-press="${esc(a.entity)}" data-confirm="${a.confirm ? 1 : ''}"${off ? ' disabled' : ''}>
-      <ha-icon icon="${esc(a.icon)}"></ha-icon>${armed ? 'Tap again' : esc(a.name)}</button>`;
+      <ha-icon icon="${esc(a.icon)}"></ha-icon>${esc(t(armed ? 'Tap again' : a.name))}</button>`;
   }
 
   // Line the bar and the sheet up with the card, so on a wide screen they sit
@@ -942,13 +1237,13 @@ class PetkitCard extends HTMLElement {
     this._pets.forEach(([a, an], i) =>
       this._pets.slice(i + 1).forEach(([b, bn]) => opts.push([[a, b], `${an} & ${bn}`])),
     );
-    opts.push([[], 'Nobody']);
+    opts.push([[], t('Nobody')]);
     const cur = s.pids || [];
     const isCur = ids =>
       s.by != null && ids.length === cur.length && ids.every(id => cur.includes(id));
     this._who = { s, opts };
     this._portal.shadowRoot.querySelector('.sheet.who').innerHTML =
-      `<div class="grab"></div><div class="ptitle">Who was this?</div><div class="plist">${opts
+      `<div class="grab"></div><div class="ptitle">${t('Who was this?')}</div><div class="plist">${opts
         .map(
           ([ids, label], i) =>
             `<button class="pick${isCur(ids) ? ' on' : ''}" data-pick="${i}"><span>${esc(label)}</span>${isCur(ids) ? '<ha-icon icon="mdi:check"></ha-icon>' : ''}</button>`,
@@ -963,8 +1258,8 @@ class PetkitCard extends HTMLElement {
     const [pets, label] = opts[i];
     this._sheet(false);
     this._request(this._device, 'timeline_pet', { event: s.id, pets })
-      .then(() => this._toast(`Saved: ${label}`))
-      .catch(err => this._toast(`Could not save: ${err.message || err}`));
+      .then(() => this._toast(t('Saved: {x}', '', label)))
+      .catch(err => this._toast(t('Could not save: {x}', '', err.message || err)));
   }
 
   _press(entity, confirm) {
@@ -1026,8 +1321,8 @@ class PetkitCard extends HTMLElement {
       tabs = VIDEO_TABS.filter(([k]) => m[k] || (k === 'full' && m.wait))
         .map(([k, label]) =>
           m[k]
-            ? `<button class="vtab${k === v.tab ? ' on' : ''}" data-tab="${k}">${label}</button>`
-            : `<button class="vtab" disabled>${label} (processing)</button>`,
+            ? `<button class="vtab${k === v.tab ? ' on' : ''}" data-tab="${k}">${t(label)}</button>`
+            : `<button class="vtab" disabled>${t(label)} (${t('processing')})</button>`,
         )
         .join('');
       if (v.tab) {
@@ -1041,16 +1336,16 @@ class PetkitCard extends HTMLElement {
       path = list[v.i];
       if (list.length > 1) {
         count = `<div class="vcount">${v.i + 1} / ${list.length}</div>`;
-        nav = `<button class="vnav prev" data-step="-1" aria-label="Previous">‹</button>
-          <button class="vnav next" data-step="1" aria-label="Next">›</button>`;
+        nav = `<button class="vnav prev" data-step="-1" aria-label="${t('Previous')}">‹</button>
+          <button class="vnav next" data-step="1" aria-label="${t('Next')}">›</button>`;
       }
     }
-    const head = `<div class="vhead">${tabs}<button class="close" data-close="1" aria-label="Close"><ha-icon icon="mdi:close"></ha-icon></button></div>`;
+    const head = `<div class="vhead">${tabs}<button class="close" data-close="1" aria-label="${t('Close')}"><ha-icon icon="mdi:close"></ha-icon></button></div>`;
     const url = path ? await this._resolve(path) : '';
     if (this._viewer !== v) return; // closed or moved on while signing
     const poster = kind === 'video' && m.still ? await this._resolve(m.still) : '';
     let body;
-    if (!url) body = '<div class="vmsg">This media is not available (yet).</div>';
+    if (!url) body = `<div class="vmsg">${t('This media is not available (yet).')}</div>`;
     else if (kind === 'video')
       body = `<video src="${esc(url)}"${poster ? ` poster="${esc(poster)}"` : ''} controls autoplay playsinline></video>`;
     else body = `<img src="${esc(url)}" alt="">`;
@@ -1150,7 +1445,24 @@ class PetkitCard extends HTMLElement {
   // --- time ----------------------------------------------------------------
 
   _lang() {
-    return (this._hass.locale && this._hass.locale.language) || this._hass.language || undefined;
+    return (
+      this._config.language ||
+      (this._hass.locale && this._hass.locale.language) ||
+      this._hass.language ||
+      undefined
+    );
+  }
+
+  /** Set the module's language from the config or this user's profile. */
+  _useLang() {
+    const want = String(this._lang() || 'en')
+      .toLowerCase()
+      .split('-')[0];
+    LANG = LANGS.includes(want) ? want : 'en';
+  }
+
+  _t(str) {
+    return t(str);
   }
 
   _time(ts, seconds = false) {
@@ -1165,8 +1477,8 @@ class PetkitCard extends HTMLElement {
     const d = new Date(ts * 1000);
     const start = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
     const days = Math.round((start(new Date()) - start(d)) / 86400000);
-    if (days === 0) return 'Today';
-    if (days === 1) return 'Yesterday';
+    if (days === 0) return t('Today');
+    if (days === 1) return t('Yesterday');
     return d.toLocaleDateString(this._lang(), { weekday: 'long', day: 'numeric', month: 'long' });
   }
 }

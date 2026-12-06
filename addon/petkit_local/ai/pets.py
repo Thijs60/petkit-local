@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -41,9 +42,23 @@ log = logging.getLogger(__name__)
 #: 4.6 kg and 3.9 kg cats this was tuned for with a 100 g no-man's land.
 DEFAULT_WEIGHT_TOLERANCE_G = 300.0
 
-#: EWMA weight of one new certain visit in the learned reference. 0.2 tracks a
-#: real trend within ~10 visits while one sandy-paws outlier moves it a fifth.
+#: EWMA weight of one new visit in the learned reference. 0.2 tracks a real
+#: trend within ~10 visits while one sandy-paws outlier moves it a fifth.
 WEIGHT_EWMA_ALPHA = 0.2
+
+#: The most one visit may move a cat's learned weight (grams). A cat does not
+#: gain or lose hundreds of grams in a day; at a few visits a day this lets
+#: the reference follow a real trend of up to ~100 g/day and no faster, so a
+#: run of odd weighings cannot carry it off.
+MAX_WEIGHT_STEP_G = 20.0
+
+#: How far back `relearn_weights` reads a cat's visits.
+RELEARN_WINDOW_S = 90 * 86400
+
+#: Visits needed before a cat's history, rather than its configured weight, is
+#: where `relearn_weights` starts. The median of five already ignores two odd
+#: weighings.
+RELEARN_MIN_VISITS = 5
 
 
 def visit_weight(row: dict) -> float | None:
@@ -57,6 +72,36 @@ def visit_weight(row: dict) -> float | None:
     content = _as_dict(row.get("content_json"))
     weight = to_float(content.get("pet_weight", content.get("petWeight")), None)
     return weight if weight is not None and weight > 0 else None
+
+
+def weight_tolerance(pet: dict) -> float:
+    """How far (grams) a weighing may be from the pet's reference and be theirs."""
+    tolerance = to_float(pet.get("weight_tolerance"), None)
+    return DEFAULT_WEIGHT_TOLERANCE_G if tolerance is None or tolerance < 0 else tolerance
+
+
+def next_weight(ref: float | None, weight: float, tolerance: float) -> float | None:
+    """The learned reference after one more weighing, or None to ignore it.
+
+    A weighing further than `tolerance` from the reference is not this cat's
+    weight -- two cats on the scale at once read as one 8 kg cat -- and is
+    dropped rather than averaged in. One that is, moves the reference by at
+    most `MAX_WEIGHT_STEP_G`.
+    """
+    if weight <= 0:
+        return None
+    if ref is None:
+        return weight
+    if abs(weight - ref) > tolerance:
+        return None
+    step = WEIGHT_EWMA_ALPHA * (weight - ref)
+    return ref + max(-MAX_WEIGHT_STEP_G, min(MAX_WEIGHT_STEP_G, step))
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    return ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
 
 
 def reference_weight(pet: dict) -> float | None:
@@ -468,28 +513,70 @@ class PetRegistry:
                 devices = []
             if devices and device_id not in devices:
                 continue
-            tolerance = to_float(pet.get("weight_tolerance"), None)
-            if tolerance is None or tolerance < 0:
-                tolerance = DEFAULT_WEIGHT_TOLERANCE_G
-            if abs(weight - ref) <= tolerance:
+            if abs(weight - ref) <= weight_tolerance(pet):
                 hits.append(pet["id"])
         return hits[0] if len(hits) == 1 else None
 
     async def learn_weight(self, pet_id: int, weight: float | None) -> None:
-        """Fold one certain visit's weight into the pet's reference (EWMA).
+        """Fold one visit's weight into the pet's reference (`next_weight`).
 
-        Only fed from `face` and `manual` attributions — learning from our own
-        weight guesses would let one wrong guess drag the reference toward the
-        other cat and make the next guess wrong too.
+        Fed from every attribution, our own weight guesses included: a guess
+        is within the cat's tolerance by definition and moves the reference
+        `MAX_WEIGHT_STEP_G` at most, so a wrong one cannot drag it toward the
+        other cat -- while without them a cat the camera rarely recognises
+        would never be learned at all.
         """
         if weight is None or weight <= 0:
             return
         pet = await self.get(pet_id)
         if pet is None:
             return
-        ref = reference_weight(pet)
-        learned = weight if ref is None else ref + WEIGHT_EWMA_ALPHA * (weight - ref)
+        learned = next_weight(reference_weight(pet), weight, weight_tolerance(pet))
+        if learned is None:
+            log.info("Ignoring %s g for pet %s: not within %s g of %s g",
+                     weight, pet_id, weight_tolerance(pet), reference_weight(pet))
+            return
         await self._store.upsert_pet({"learned_weight": round(learned, 1)}, pet_id=pet_id)
+
+    async def relearn_weights(self, now: float | None = None) -> int:
+        """Rebuild every pet's learned weight from its visits. Returns how
+        many pets changed.
+
+        Run at startup, so a reference that was carried off before the
+        plausibility check existed (one 8 kg weighing averaged in) heals
+        itself. It starts from the median of the last `RELEARN_WINDOW_S` of
+        solo visits -- which odd weighings do not move -- or, with fewer than
+        `RELEARN_MIN_VISITS`, from the configured weight, and replays every
+        visit through `next_weight` from there.
+        """
+        now = time.time() if now is None else now
+        changed = 0
+        for pet in await self.all():
+            rows = await self._store.pet_solo_visits(pet["id"], since=now - RELEARN_WINDOW_S)
+            readings = [w for w in (visit_weight(r) for r in rows) if w is not None]
+            if not readings:
+                continue
+            configured = to_float(pet.get("weight"), None)
+            if len(readings) >= RELEARN_MIN_VISITS or configured is None or configured <= 0:
+                ref: float | None = _median(readings)
+            else:
+                ref = configured
+            for w in readings:
+                ref = next_weight(ref, w, weight_tolerance(pet)) or ref
+            learned = round(ref, 1)
+            if to_float(pet.get("learned_weight"), None) != learned:
+                await self._store.upsert_pet({"learned_weight": learned}, pet_id=pet["id"])
+                log.info("Pet %s: learned weight %s -> %s g from %d weighings",
+                         pet["id"], pet.get("learned_weight"), learned, len(readings))
+                changed += 1
+        return changed
+
+    def plausible_weight(self, pet: dict) -> Any:
+        """`grams -> bool`: whether a weighing can be this pet's, for
+        `EventStore.pet_visit_stats`. Everything passes for a pet with no
+        reference weight yet."""
+        ref, tolerance = reference_weight(pet), weight_tolerance(pet)
+        return lambda grams: ref is None or abs(grams - ref) <= tolerance
 
     async def record(self, row: dict, ha_publisher: Any = None) -> int:
         """Attribute, store, learn and republish one ingested event.
@@ -513,7 +600,7 @@ class PetRegistry:
             if co_pet_id is not None:
                 touched.add(co_pet_id)
             # Two cats at once weigh as one; that is neither cat's weight.
-            elif is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL):
+            elif is_new and row.get("attribution") in (ATTR_FACE, ATTR_MANUAL, ATTR_WEIGHT):
                 await self.learn_weight(pet_id, visit_weight(row))
         await self.publish_pets(touched, ha_publisher)
         _schedule_timeline(ha_publisher, row.get("device_id"))

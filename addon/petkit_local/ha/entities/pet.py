@@ -22,6 +22,12 @@ PET_SENSORS = [
     EntityDef(component="sensor", key="last_visit_weight", name="Last Visit Weight",
               value_path="state.lastVisitWeight", device_class="weight", unit="g",
               icon="mdi:scale-bathroom"),
+    # The cat's weight as learned from its visits, smoothed and with
+    # implausible weighings (two cats at once) left out. Appended keys only:
+    # renaming one orphans the live entity.
+    EntityDef(component="sensor", key="weight", name="Weight",
+              value_path="state.weight", device_class="weight", unit="g",
+              state_class="measurement", icon="mdi:weight"),
     EntityDef(component="sensor", key="last_visit_duration", name="Last Visit Duration",
               value_path="state.lastVisitDuration", unit="s", device_class="duration",
               icon="mdi:timer-outline"),
