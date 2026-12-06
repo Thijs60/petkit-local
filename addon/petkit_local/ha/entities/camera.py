@@ -44,4 +44,15 @@ CAMERA_ENTITIES = [
         value_path="state.streamUrl", icon="mdi:video-outline",
         entity_category="diagnostic",
     ),
+    # Where petkit-card asks for the live stream ahead of time, so it is
+    # already running when the live view opens (`media/go2rtc.py::warm`).
+    # A text entity, like the Timeline requests, because any HA user may set
+    # one. Its own state topic, which nothing publishes: like the Timeline
+    # requests it is a way in, with no state of the device's to show.
+    # Appended: entity keys are user state.
+    EntityDef(
+        component="text", key="stream_request", name="Stream request",
+        value_path="warm", icon="mdi:cctv", topic="stream_request",
+        entity_category="diagnostic",
+    ),
 ]

@@ -42,15 +42,10 @@ log = logging.getLogger(__name__)
 #: 4.6 kg and 3.9 kg cats this was tuned for with a 100 g no-man's land.
 DEFAULT_WEIGHT_TOLERANCE_G = 300.0
 
-#: EWMA weight of one new visit in the learned reference. 0.2 tracks a real
-#: trend within ~10 visits while one sandy-paws outlier moves it a fifth.
-WEIGHT_EWMA_ALPHA = 0.2
-
-#: The most one visit may move a cat's learned weight (grams). A cat does not
-#: gain or lose hundreds of grams in a day; at a few visits a day this lets
-#: the reference follow a real trend of up to ~100 g/day and no faster, so a
-#: run of odd weighings cannot carry it off.
-MAX_WEIGHT_STEP_G = 20.0
+#: A cat's learned weight is the average of her weighings over this span,
+#: ending at her newest one. Three days evens out sandy paws and a full
+#: bladder without hiding a real trend for long.
+WEIGHT_WINDOW_S = 3 * 86400
 
 #: How far back `relearn_weights` reads a cat's visits.
 RELEARN_WINDOW_S = 90 * 86400
@@ -80,22 +75,41 @@ def weight_tolerance(pet: dict) -> float:
     return DEFAULT_WEIGHT_TOLERANCE_G if tolerance is None or tolerance < 0 else tolerance
 
 
-def next_weight(ref: float | None, weight: float, tolerance: float) -> float | None:
-    """The learned reference after one more weighing, or None to ignore it.
+def plausible(ref: float | None, weight: float, tolerance: float) -> bool:
+    """Whether a weighing can be this cat's. One further than `tolerance` from
+    her reference is not -- two cats on the scale at once read as one 8 kg
+    cat -- and is discarded rather than averaged in. Everything passes while
+    she has no reference yet."""
+    return weight > 0 and (ref is None or abs(weight - ref) <= tolerance)
 
-    A weighing further than `tolerance` from the reference is not this cat's
-    weight -- two cats on the scale at once read as one 8 kg cat -- and is
-    dropped rather than averaged in. One that is, moves the reference by at
-    most `MAX_WEIGHT_STEP_G`.
+
+def average_weight(readings: list[tuple[float, float]], ref: float | None,
+                   tolerance: float) -> float | None:
+    """The mean of the plausible weighings among `(ts, grams)` in the
+    `WEIGHT_WINDOW_S` ending at the newest one, or None when there are none.
+
+    The window ends at the newest weighing, not at now: a cat that has not
+    been weighed for a few days keeps the weight she had, rather than none.
+    No step limit: once the odd weighings are out, the average is the cat's
+    weight, however much it moved.
     """
-    if weight <= 0:
+    if not readings:
         return None
-    if ref is None:
-        return weight
-    if abs(weight - ref) > tolerance:
-        return None
-    step = WEIGHT_EWMA_ALPHA * (weight - ref)
-    return ref + max(-MAX_WEIGHT_STEP_G, min(MAX_WEIGHT_STEP_G, step))
+    end = max(ts for ts, _ in readings)
+    kept = [w for ts, w in readings
+            if ts >= end - WEIGHT_WINDOW_S and plausible(ref, w, tolerance)]
+    return sum(kept) / len(kept) if kept else None
+
+
+def _weighings(rows: list[dict]) -> list[tuple[float, float]]:
+    """`(ts, grams)` of the weighed reports among `rows`."""
+    out = []
+    for row in rows:
+        w = visit_weight(row)
+        ts = to_float(row.get("ts"), None)
+        if w is not None and ts is not None:
+            out.append((ts, w))
+    return out
 
 
 def _median(values: list[float]) -> float:
@@ -518,25 +532,28 @@ class PetRegistry:
         return hits[0] if len(hits) == 1 else None
 
     async def learn_weight(self, pet_id: int, weight: float | None) -> None:
-        """Fold one visit's weight into the pet's reference (`next_weight`).
+        """Recompute the pet's reference after a weighed visit was stored:
+        the average of her plausible weighings of the last three days
+        (`average_weight`).
 
         Fed from every attribution, our own weight guesses included: a guess
-        is within the cat's tolerance by definition and moves the reference
-        `MAX_WEIGHT_STEP_G` at most, so a wrong one cannot drag it toward the
-        other cat -- while without them a cat the camera rarely recognises
-        would never be learned at all.
+        is within the cat's tolerance by definition, and without them a cat
+        the camera rarely recognises would never be learned at all.
         """
         if weight is None or weight <= 0:
             return
         pet = await self.get(pet_id)
         if pet is None:
             return
-        learned = next_weight(reference_weight(pet), weight, weight_tolerance(pet))
-        if learned is None:
+        ref, tolerance = reference_weight(pet), weight_tolerance(pet)
+        if not plausible(ref, weight, tolerance):
             log.info("Ignoring %s g for pet %s: not within %s g of %s g",
-                     weight, pet_id, weight_tolerance(pet), reference_weight(pet))
+                     weight, pet_id, tolerance, ref)
             return
-        await self._store.upsert_pet({"learned_weight": round(learned, 1)}, pet_id=pet_id)
+        rows = await self._store.pet_solo_visits(pet_id, limit=300)
+        learned = average_weight(_weighings(rows), ref, tolerance)
+        if learned is not None:
+            await self._store.upsert_pet({"learned_weight": round(learned, 1)}, pet_id=pet_id)
 
     async def relearn_weights(self, now: float | None = None) -> int:
         """Rebuild every pet's learned weight from its visits. Returns how
@@ -544,26 +561,28 @@ class PetRegistry:
 
         Run at startup, so a reference that was carried off before the
         plausibility check existed (one 8 kg weighing averaged in) heals
-        itself. It starts from the median of the last `RELEARN_WINDOW_S` of
-        solo visits -- which odd weighings do not move -- or, with fewer than
-        `RELEARN_MIN_VISITS`, from the configured weight, and replays every
-        visit through `next_weight` from there.
+        itself. What is plausible is judged against the median of the last
+        `RELEARN_WINDOW_S` of solo visits -- which odd weighings do not move
+        -- or, with fewer than `RELEARN_MIN_VISITS`, against the configured
+        weight; the learned weight is then `average_weight` from there.
         """
         now = time.time() if now is None else now
         changed = 0
         for pet in await self.all():
             rows = await self._store.pet_solo_visits(pet["id"], since=now - RELEARN_WINDOW_S)
-            readings = [w for w in (visit_weight(r) for r in rows) if w is not None]
+            readings = _weighings(rows)
             if not readings:
                 continue
+            grams = [w for _, w in readings]
             configured = to_float(pet.get("weight"), None)
-            if len(readings) >= RELEARN_MIN_VISITS or configured is None or configured <= 0:
-                ref: float | None = _median(readings)
+            if len(grams) >= RELEARN_MIN_VISITS or configured is None or configured <= 0:
+                anchor: float | None = _median(grams)
             else:
-                ref = configured
-            for w in readings:
-                ref = next_weight(ref, w, weight_tolerance(pet)) or ref
-            learned = round(ref, 1)
+                anchor = configured
+            average = average_weight(readings, anchor, weight_tolerance(pet))
+            if average is None:
+                continue
+            learned = round(average, 1)
             if to_float(pet.get("learned_weight"), None) != learned:
                 await self._store.upsert_pet({"learned_weight": learned}, pet_id=pet["id"])
                 log.info("Pet %s: learned weight %s -> %s g from %d weighings",
@@ -573,10 +592,9 @@ class PetRegistry:
 
     def plausible_weight(self, pet: dict) -> Any:
         """`grams -> bool`: whether a weighing can be this pet's, for
-        `EventStore.pet_visit_stats`. Everything passes for a pet with no
-        reference weight yet."""
+        `EventStore.pet_visit_stats`."""
         ref, tolerance = reference_weight(pet), weight_tolerance(pet)
-        return lambda grams: ref is None or abs(grams - ref) <= tolerance
+        return lambda grams: plausible(ref, grams, tolerance)
 
     async def record(self, row: dict, ha_publisher: Any = None) -> int:
         """Attribute, store, learn and republish one ingested event.

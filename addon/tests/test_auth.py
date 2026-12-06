@@ -164,6 +164,33 @@ async def test_auth_stamps_the_connect_time():
     assert dev.mqtt_connected_at > 0
 
 
+async def test_a_device_on_mqtt_only_gets_its_address_from_the_connect():
+    """A D4SH goes straight to MQTT and sends no HTTP request or state report,
+    so without this it had no address and its camera was never served."""
+    plugin, dev, client_id = _plugin_with_device()
+    sign = compute_aliyun_sign(dev.mqtt_device_secret, "a1PK.d_t5_SN100",
+                               "d_t5_SN100", "a1PK", "1")
+
+    class _Session:
+        pass
+
+    def connect(remote):
+        s = _Session()
+        s.client_id = client_id
+        s.username = "d_t5_SN100&a1PK"
+        s.password = sign
+        s.remote_address = remote
+        return s
+
+    assert await plugin.authenticate(session=connect("192.168.1.42")) is True
+    assert dev.state["ip"] == "192.168.1.42"
+    # A new lease moves it; a loopback peer (a tunnel, a test) never does.
+    await plugin.authenticate(session=connect("192.168.1.43"))
+    assert dev.state["ip"] == "192.168.1.43"
+    await plugin.authenticate(session=connect("127.0.0.1"))
+    assert dev.state["ip"] == "192.168.1.43"
+
+
 async def test_takeover_teardown_does_not_clear_the_new_session():
     """A device reconnecting while the broker still holds its old session
     triggers amqtt's take-over, which authenticates the NEW session and only

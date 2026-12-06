@@ -6,14 +6,33 @@
   at once read as one 8 kg cat, and that weighing was averaged into the cat's
   learned weight, which then no longer matched any of her real visits, so
   weight matching stopped picking her. A weighing more than the cat's
-  tolerance (300 g by default) from her learned weight is now ignored, and one
-  visit moves it by 20 g at most. Weight guesses are learned too (within the
-  same limits), so a cat the camera seldom recognises is still tracked. At
-  startup every cat's learned weight is rebuilt from the median of her last 90
-  days of solo visits, which heals one that was carried off before.
+  tolerance (300 g by default) from her learned weight is now discarded, and
+  her learned weight is the average of the remaining weighings of the three
+  days up to her newest one, with no limit on how far it may move. Weight
+  guesses are learned too, so a cat the camera seldom recognises is still
+  tracked. At startup every cat's learned weight is rebuilt, judging what is
+  plausible against the median of her last 90 days of solo visits, which heals
+  one that was carried off before.
 - **Each cat gets a Weight sensor** (`sensor.<cat>_weight`): the learned
-  weight, smoothed and without implausible weighings, to chart instead of Last
+  weight, a three-day average without implausible weighings, to chart instead of Last
   Visit Weight. Last Visit Weight now skips a weighing that cannot be hers.
+- **A feeder's camera is served.** A device that goes straight to MQTT (a
+  D4SH does) sends no HTTP request and no state report, the only two places
+  its LAN address was taken from, so go2rtc never probed or served its stream.
+  The address is now also taken from its MQTT CONNECT, and follows a new DHCP
+  lease.
+- **Live view starts sooner: streams can be warmed up ahead of time.** Each
+  camera device has a diagnostic `text.<device>_stream_request`; writing
+  `{"warm": 90}` to it has petkit-local hold that camera's stream open for 90
+  s (120 s at most), so a live view opened meanwhile joins a stream that is
+  already running instead of waiting for the device to start one.
+  `"exclusive": true` lets go of every other camera held, and `{"cool": true}`
+  of this one. Any HA user may write it, like the Timeline requests.
+- **petkit-card 1.7.0: warm-up.** A device page with a live view keeps its own
+  stream warm and lets the others go. The new invisible `custom:petkit-warm`
+  card (`prefixes: [...]`) warms every listed camera while its page is open:
+  put it on the overview, and the stream is running by the time a device page
+  is opened.
 - **petkit-card 1.6.0: Turkish, and a picture while the live view connects.**
   The card follows each user's Home Assistant profile language (English or
   Turkish; `language:` overrides), including petkit-local's event labels.

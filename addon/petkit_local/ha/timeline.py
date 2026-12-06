@@ -53,6 +53,9 @@ PAGE_TOPIC = "timeline_page"
 #: publish on the entity's command topic, which ends up here all the same.
 PET_REQUEST = "timeline_pet_request"
 PAGE_REQUEST = "timeline_page_request"
+#: petkit-card asking for a camera's stream ahead of the live view
+#: (`HAPublisher.apply_stream_command`).
+STREAM_REQUEST = "stream_request"
 #: Below HA's 16 KiB attribute limit, with room for the JSON around the list.
 MAX_ATTR_BYTES = 12_000
 

@@ -39,7 +39,10 @@
  *
  * While the live view connects -- the device only streams while someone
  * watches, and the first frame takes a few seconds -- the newest snapshot is
- * shown in its place, marked "Connecting…".
+ * shown in its place, marked "Connecting…". To have the stream already running
+ * by then, put an invisible `custom:petkit-warm` card (below) on the page you
+ * open first: it asks petkit-local to start every camera, and the device page
+ * that is then opened keeps its own and lets the others go.
  *
  * A feeder gets its own numbers (meals dispensed, eating and pet visits, not
  * toileting), an "Eating" pill instead of "Cat inside", and feeder buttons by
@@ -55,7 +58,7 @@
  * (`ha/timeline.py::build_page`).
  */
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 // Defaults for the litter-box buttons petkit-local publishes. `confirm` asks
 // for a second tap, like the app's "double click to pack".
@@ -355,6 +358,29 @@ const CHIPS = [
   ['fault', 'Alert'],
 ];
 
+// --- stream warm-up ------------------------------------------------------------
+//
+// A device streams only while someone watches, so a live view waits seconds
+// for its first frame. petkit-local can hold a camera's stream open ahead of
+// time (`media/go2rtc.py::warm`) when asked through the device's Stream
+// Request text entity. The overview page asks for every camera
+// (`petkit-warm`); a device page asks for its own and lets the others go.
+// Asked again every minute while on screen, each ask holding for 90 s.
+const WARM_SECONDS = 90;
+const WARM_EVERY_MS = 60 * 1000;
+
+function warmStream(hass, prefix, exclusive) {
+  const entity = `text.${prefix}_stream_request`;
+  const st = hass && hass.states[entity];
+  if (!st || st.state === 'unavailable') return;
+  hass
+    .callService('text', 'set_value', {
+      entity_id: entity,
+      value: JSON.stringify({ warm: WARM_SECONDS, exclusive }),
+    })
+    .catch(() => {});
+}
+
 /** The first <video> under `root`, through any shadow roots. */
 function deepVideo(root) {
   const stack = [root];
@@ -614,6 +640,7 @@ class PetkitCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (this._camCard) this._camCard.hass = hass;
+    this._keepWarm();
     if (!this._config) return;
     if (this._takePage()) this._sig = null; // a page arrived: draw it
     const lang = LANG;
@@ -642,7 +669,19 @@ class PetkitCard extends HTMLElement {
     this._ro.observe(this);
   }
 
+  /** While this page shows the live view, keep its stream held open and let
+   * any other camera the overview warmed go. */
+  _keepWarm() {
+    if (this._warmTimer || !this._hass || !this._config || !this.isConnected) return;
+    if (!this._config.camera || !this._st(this._config.camera)) return;
+    const go = () => warmStream(this._hass, this._config.prefix, true);
+    go();
+    this._warmTimer = setInterval(go, WARM_EVERY_MS);
+  }
+
   disconnectedCallback() {
+    clearInterval(this._warmTimer);
+    this._warmTimer = null;
     window.removeEventListener('scroll', this._onScroll);
     document.removeEventListener('scroll', this._onScroll, { capture: true });
     window.removeEventListener('resize', this._place);
@@ -1482,6 +1521,48 @@ class PetkitCard extends HTMLElement {
     return d.toLocaleDateString(this._lang(), { weekday: 'long', day: 'numeric', month: 'long' });
   }
 }
+
+/** Invisible: warms the camera streams of `prefixes` while its page is open,
+ * so the live view is already running when one of them is opened.
+ *
+ *   type: custom:petkit-warm
+ *   prefixes: [petkit_t6_20241114tb0758, petkit_d4sh_20241203da0344]
+ */
+class PetkitWarm extends HTMLElement {
+  setConfig(config) {
+    const list = (config && (config.prefixes || (config.prefix ? [config.prefix] : []))) || [];
+    if (!list.length) throw new Error('petkit-warm: `prefixes` is required');
+    this._prefixes = list;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._start();
+  }
+
+  connectedCallback() {
+    this.style.display = 'none';
+    this._start();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    this._timer = null;
+  }
+
+  _start() {
+    if (this._timer || !this._hass || !this._prefixes || !this.isConnected) return;
+    const go = () => this._prefixes.forEach(p => warmStream(this._hass, p, false));
+    go();
+    this._timer = setInterval(go, WARM_EVERY_MS);
+  }
+
+  getCardSize() {
+    return 0;
+  }
+}
+
+if (!customElements.get('petkit-warm')) customElements.define('petkit-warm', PetkitWarm);
 
 if (!customElements.get('petkit-card')) {
   customElements.define('petkit-card', PetkitCard);

@@ -72,13 +72,15 @@ EXPECTED_ENTITY_COUNTS = {
     # sensor, which answers petkit-card's day picker and endless scroll.
     # The same ones +2 later that day: the two diagnostic request text entities
     # petkit-card writes to, because `mqtt.publish` is admin-only in HA.
-    "t3": 50, "t4": 50, "t5": 86, "t6": 92, "t7": 86,
+    # Every camera model +1 on 2026-12-06: the Stream Request text entity
+    # petkit-card warms the live stream through (`media/go2rtc.py::warm`).
+    "t3": 50, "t4": 50, "t5": 87, "t6": 93, "t7": 87,
     "feeder": 29, "feedermini": 29, "d3": 29, "d4": 29, "d4s": 29,
     # 2026-08-12: replaced `enable_feed_video` button with individual switches
     # (feed_picture, eat_video, voice_prompt, voice_disturb_mode, disturb_mode)
     # and added selected_sound number + play_sound button. Net +6.
-    "d4h": 61, "d4sh": 65,
-    "w4": 28, "w5": 28, "ctw2": 28, "ctw3": 28, "w7h": 88,
+    "d4h": 62, "d4sh": 66,
+    "w4": 28, "w5": 28, "ctw2": 28, "ctw3": 28, "w7h": 89,
     "k2": 12, "k3": 12,
 }
 

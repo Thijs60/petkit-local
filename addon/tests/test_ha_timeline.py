@@ -418,3 +418,29 @@ async def test_any_user_can_ask_through_the_request_text_entities(pet_registry, 
     pages = [json.loads(p) for t, p, kw in pub._client.published
              if t == f"petkit-local/{DEV}/timeline_page"]
     assert pages and pages[-1]["req"] == "xyz"
+
+
+async def test_a_stream_request_warms_cools_and_can_be_exclusive():
+    reg = DeviceRegistry()
+    reg.get_or_create(DEV, "t6")
+    reg.get_or_create(DEV + 1, "d4sh")
+    pub = _publisher(reg)
+    calls = []
+
+    class _Go2rtc:
+        def warm(self, device, seconds):
+            calls.append(("warm", device.petkit_id, seconds))
+            return True
+
+        def cool(self, device=None, *, keep=None):
+            calls.append(("cool", device and device.petkit_id, keep and keep.petkit_id))
+
+    pub.go2rtc = _Go2rtc()
+    await pub._commands.handle_command(_Msg(
+        f"petkit-local/{DEV}/cmd/stream_request", json.dumps({"warm": 60, "exclusive": True})))
+    assert calls == [("cool", None, DEV), ("warm", DEV, 60.0)]
+    calls.clear()
+    assert await pub.apply_stream_command(DEV + 1, json.dumps({"cool": True})) is False
+    assert calls == [("cool", DEV + 1, None)]
+    for junk in ("nope", "[]", json.dumps({"warm": "soon"})):
+        assert await pub.apply_stream_command(DEV, junk) is False

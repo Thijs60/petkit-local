@@ -274,6 +274,28 @@ class AliyunAuthPlugin(BaseAuthPlugin):
         # happened to ask for.
         device.mqtt_subscriptions = []
         self._live_sessions[device.petkit_id] = session
+        self._note_device_ip(device, session)
+
+    def _note_device_ip(self, device: Device, session: Session) -> None:
+        """Take the device's LAN address from its CONNECT.
+
+        HTTP requests and state reports are the other two sources, and a
+        device that went straight to MQTT -- a D4SH feeder does -- sends
+        neither, so it never had an address and go2rtc never probed or served
+        its camera. The CONNECT is the device itself, so a changed address
+        (a new DHCP lease) replaces the old one. A wrong guess costs nothing:
+        the stream probe dials it and finds no camera.
+        """
+        from petkit_local.mqtt.acl import is_loopback  # noqa: PLC0415 - import cycle
+
+        remote = getattr(session, "remote_address", None)
+        if not isinstance(remote, str) or not remote or is_loopback(remote):
+            return
+        if device.state.get("ip") != remote:
+            log.info("Device %d is at %s (from its MQTT CONNECT)", device.petkit_id, remote)
+            device.state["ip"] = remote
+            if self._registry is not None:
+                self._registry.mark_dirty()
 
     def _device_for_client(self, client_id: str) -> Device | None:
         """Resolve a broker client id back to the device that owns it.

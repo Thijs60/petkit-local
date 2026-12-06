@@ -316,3 +316,84 @@ async def test_the_config_is_only_rewritten_when_the_stream_set_changes(tmp_path
         assert len(execs) == 1
     finally:
         await s.stop()
+
+
+# --- warm-up ------------------------------------------------------------------
+
+async def _fake_go2rtc(monkeypatch):
+    """A go2rtc API whose MP4 stream sends a chunk every 10 ms until the client
+    goes, recording which streams were opened and which are open now."""
+    opened, open_now = [], set()
+
+    async def stream(request):
+        name = request.query["src"]
+        opened.append(name)
+        open_now.add(name)
+        resp = web.StreamResponse()
+        await resp.prepare(request)
+        try:
+            while True:
+                await resp.write(b"\x00" * 64)
+                await asyncio.sleep(0.01)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            open_now.discard(name)
+        return resp
+
+    app = web.Application()
+    app.router.add_get("/api/stream.mp4", stream)
+    server = TestServer(app)
+    await server.start_server()
+    monkeypatch.setattr(g, "API_ADDR", f"{server.host}:{server.port}")
+    return server, opened, open_now
+
+
+async def test_warming_holds_the_stream_open_and_cooling_lets_go(tmp_path, monkeypatch):
+    server, opened, open_now = await _fake_go2rtc(monkeypatch)
+    try:
+        litter, feeder = _cam(1), _cam(2, ip="192.0.2.11")
+        s = _sidecar(_registry(litter, feeder), tmp_path)
+        s._proc = _Alive()
+        assert s.warm(litter, 30) and s.warm(feeder, 30)
+        await asyncio.sleep(0.2)
+        assert open_now == {"1", "2"} and s.warm_streams() == {"1", "2"}
+
+        # The litter box is opened: only its stream is still needed.
+        s.cool(keep=litter)
+        await asyncio.sleep(0.2)
+        assert s.warm_streams() == {"1"}
+
+        # Asking again while held extends it rather than dialling twice.
+        assert s.warm(litter, 30)
+        await asyncio.sleep(0.1)
+        assert opened.count("1") == 1
+
+        s._proc = None  # stop() lets go of every hold before the child
+        await s.stop()
+        await asyncio.sleep(0.05)
+        assert s.warm_streams() == set()
+    finally:
+        await server.close()
+
+
+async def test_a_hold_ends_by_itself(tmp_path, monkeypatch):
+    server, _, _ = await _fake_go2rtc(monkeypatch)
+    try:
+        cam = _cam()
+        s = _sidecar(_registry(cam), tmp_path)
+        s._proc = _Alive()
+        assert s.warm(cam, 0.05)  # clamped to the 1 s minimum
+        await asyncio.sleep(1.4)
+        assert s.warm_streams() == set()
+    finally:
+        await server.close()
+
+
+def test_nothing_to_warm_without_a_confirmed_stream(tmp_path):
+    cam = _cam(available=False)
+    s = _sidecar(_registry(cam), tmp_path)
+    s._proc = _Alive()
+    assert s.warm(cam, 30) is False
+    s._proc = None
+    assert s.warm(_cam(), 30) is False

@@ -27,7 +27,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from petkit_local.ai.pets import reference_weight, weight_tolerance
+from petkit_local.ai.pets import plausible, reference_weight, weight_tolerance
 from petkit_local.devices import defaults
 from petkit_local.devices.base import Device
 from petkit_local.devices.registry import DeviceRegistry
@@ -507,6 +507,33 @@ class HAPublisher:
         await self._emit(f"petkit-local/{device.petkit_id}/{TIMELINE_TOPIC}",
                          json.dumps(doc), retain=True)
 
+    async def apply_stream_command(self, device_id: int, payload: str) -> bool:
+        """petkit-card asking for a camera's stream ahead of time:
+        `{"warm": seconds, "exclusive": bool}` holds it open
+        (`media/go2rtc.py::warm`), and `exclusive` lets go of every other
+        camera held -- the one being opened is the one that matters.
+        `{"cool": true}` lets go of this one. Returns whether a stream is held.
+        """
+        device = self._registry.get(device_id)
+        if device is None or self.go2rtc is None:
+            return False
+        try:
+            body = json.loads(payload)
+        except (json.JSONDecodeError, TypeError):
+            body = None
+        if not isinstance(body, dict):
+            log.warning("Ignoring malformed stream request for %s: %.120s", device_id, payload)
+            return False
+        if body.get("exclusive"):
+            self.go2rtc.cool(keep=device)
+        if body.get("cool"):
+            self.go2rtc.cool(device)
+            return False
+        seconds = to_float(body.get("warm"), None)
+        if seconds is None or seconds <= 0:
+            return False
+        return self.go2rtc.warm(device, seconds)
+
     async def publish_timeline_page(self, device_id: int, payload: str) -> bool:
         """petkit-card's "load more": `{"req", "date", "before", "filter"}`.
 
@@ -660,7 +687,7 @@ class HAPublisher:
             return
         ref, tolerance = reference_weight(pet), weight_tolerance(pet)
         stats = await store.pet_visit_stats(
-            pet["id"], plausible=lambda g: ref is None or abs(g - ref) <= tolerance)
+            pet["id"], plausible=lambda g: plausible(ref, g, tolerance))
 
         last_device_used = ""
         if stats.get("last_device_id") is not None:
@@ -677,9 +704,9 @@ class HAPublisher:
                 "lastVisit": last_visit_iso,
                 "visitsToday": stats.get("visits_today", 0),
                 "lastVisitWeight": stats.get("last_visit_weight"),
-                # The learned reference: every plausible weighing folded in,
-                # moving 20 g a visit at most (`ai/pets.py::next_weight`).
-                # This is the one to chart; Last Visit Weight is one reading.
+                # The learned reference: the average of the last three days'
+                # plausible weighings (`ai/pets.py::average_weight`). This is
+                # the one to chart; Last Visit Weight is one reading.
                 "weight": round(ref) if ref is not None else None,
                 "lastVisitDuration": stats.get("last_visit_duration"),
                 "lastDeviceUsed": last_device_used,

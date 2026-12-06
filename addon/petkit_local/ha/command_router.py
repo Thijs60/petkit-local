@@ -22,7 +22,13 @@ from petkit_local.devices.ble import ble_command_for
 from petkit_local.ha.commands import Refused, handle_ha_command
 from petkit_local.ha.device_shell import SHELL_BUTTONS, run_shell_button
 from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
-from petkit_local.ha.timeline import PAGE_COMMAND, PAGE_REQUEST, PET_COMMAND, PET_REQUEST
+from petkit_local.ha.timeline import (
+    PAGE_COMMAND,
+    PAGE_REQUEST,
+    PET_COMMAND,
+    PET_REQUEST,
+    STREAM_REQUEST,
+)
 from petkit_local.utils.coerce import to_int
 from petkit_local.utils.logtext import excerpt
 
@@ -218,14 +224,16 @@ class CommandRouter:
             return
         suffix = parts[3]
 
-        if suffix in (PET_COMMAND, PAGE_COMMAND, PET_REQUEST, PAGE_REQUEST):
+        if suffix in (PET_COMMAND, PAGE_COMMAND, PET_REQUEST, PAGE_REQUEST, STREAM_REQUEST):
             # Not device commands: petkit-card correcting who a visit was, or
             # asking for a page of its Timeline -- published directly, or
             # written to the request `text` entities by a non-admin user.
             raw = message.payload
             text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) \
                 else str(raw)
-            if suffix in (PET_COMMAND, PET_REQUEST):
+            if suffix == STREAM_REQUEST:
+                await self._publisher.apply_stream_command(device_id, text)
+            elif suffix in (PET_COMMAND, PET_REQUEST):
                 await self._publisher.apply_pet_command(device_id, text)
             else:
                 await self._publisher.publish_timeline_page(device_id, text)

@@ -82,6 +82,14 @@ FLV_SIGNATURE = b"FLV\x01"
 #: answer is as good as no answer for a question this cheap.
 PROBE_TIMEOUT = 5.0
 
+#: The longest one warm-up request holds a device's stream open. A card asks
+#: again while it is on screen, so this is only how long a closed phone keeps
+#: the device streaming.
+WARM_MAX_SECONDS = 120.0
+
+#: How long a warm-up waits for a frame before deciding the stream is gone.
+WARM_READ_TIMEOUT = 15.0
+
 #: `state` key holding the probe's verdict. Derived, like `lastClipPath` and
 #: `streamUrl`, and deliberately in `state` rather than `config`: it describes
 #: the device as it is right now, and it must not survive a restart as a fact.
@@ -252,6 +260,9 @@ class Go2rtc:
         #: petkit_id -> (monotonic deadline, verdict). Probing costs one of the
         #: device's connections, and tserver only reliably has one.
         self._probes: dict[int, tuple[float, bool]] = {}
+        #: stream name -> the task holding it open (`warm`), and until when.
+        self._warm: dict[str, asyncio.Task] = {}
+        self._warm_until: dict[str, float] = {}
 
     @property
     def running(self) -> bool:
@@ -329,6 +340,70 @@ class Go2rtc:
             else:
                 device.state.pop(STREAM_AVAILABLE, None)
 
+    # --- warm-up --------------------------------------------------------------
+    #
+    # The device streams only while someone watches, and the first frame of a
+    # live view takes seconds: go2rtc dials the device, tserver starts, and a
+    # keyframe has to come by. A dashboard that knows a viewer is about to open
+    # a camera asks for it early (`warm`). go2rtc then holds the device as for
+    # any viewer -- one connection, however many join -- so the live view
+    # joins a stream that is already running. It is our own consumer, reading
+    # go2rtc's MP4 output on loopback and dropping it.
+
+    def warm(self, device: Device, seconds: float) -> bool:
+        """Hold `device`'s stream open for `seconds` (at most
+        `WARM_MAX_SECONDS`), or extend a hold already running. Returns
+        whether there is a stream to hold."""
+        if not self.running or not device.state.get(STREAM_AVAILABLE):
+            return False
+        name = stream_name(device)
+        seconds = max(1.0, min(float(seconds), WARM_MAX_SECONDS))
+        self._warm_until[name] = time.monotonic() + seconds
+        task = self._warm.get(name)
+        if task is None or task.done():
+            self._warm[name] = asyncio.get_running_loop().create_task(self._hold(name))
+        return True
+
+    def cool(self, device: Device | None = None, *, keep: Device | None = None) -> None:
+        """Let go of `device`'s stream, or of every warmed stream but `keep`'s.
+        A viewer still watching keeps the device streaming; only our hold
+        ends."""
+        names = [stream_name(device)] if device is not None else list(self._warm)
+        skip = stream_name(keep) if keep is not None else None
+        for name in names:
+            if name == skip:
+                continue
+            self._warm_until.pop(name, None)
+            task = self._warm.pop(name, None)
+            if task is not None:
+                task.cancel()
+
+    def warm_streams(self) -> set[str]:
+        """Stream names being held open right now."""
+        return {n for n, t in self._warm.items() if not t.done()}
+
+    async def _hold(self, name: str) -> None:
+        url = f"http://{API_ADDR}/api/stream.mp4?src={quote(name, safe='')}"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(
+                        total=None, sock_read=WARM_READ_TIMEOUT)) as resp:
+                    if resp.status != 200:
+                        log.info("go2rtc: could not warm %s (HTTP %s)", name, resp.status)
+                        return
+                    log.info("go2rtc: holding %s open", name)
+                    while time.monotonic() < self._warm_until.get(name, 0.0):
+                        if not await resp.content.readany():
+                            break
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.info("go2rtc: warm-up of %s ended: %s", name, e)
+        finally:
+            if self._warm.get(name) is asyncio.current_task():
+                self._warm.pop(name, None)
+                self._warm_until.pop(name, None)
+
     async def supervise(self) -> None:
         """Reconcile forever, and take the child down with us.
 
@@ -399,6 +474,7 @@ class Go2rtc:
 
     async def stop(self) -> None:
         """Kill and reap the child. Idempotent, and safe to call twice."""
+        self.cool()
         proc, self._proc = self._proc, None
         self._rendered = ""
         if proc is None or proc.returncode is not None:
