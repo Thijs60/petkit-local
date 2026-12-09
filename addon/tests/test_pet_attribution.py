@@ -92,12 +92,31 @@ async def test_the_default_tolerance_is_what_a_pet_without_one_gets(pet_registry
     assert outside["pet_id"] is None
 
 
-async def test_a_face_always_wins_over_the_weight(pet_registry):
-    isk, pop = await _cats(pet_registry)
-    # Weighs like Poppy, but the NPU recognised İskender.
-    row = _visit("f:10", weight=3900, pet_ref=isk)
+async def test_a_face_wins_over_a_weight_that_fits_the_cat(pet_registry):
+    isk, _ = await _cats(pet_registry)
+    # 4.40 kg is inside İskender's range and nobody else's.
+    row = _visit("f:10", weight=4400, pet_ref=isk)
     await pet_registry.attribute(row)
     assert (row["pet_id"], row["attribution"]) == (isk, "face")
+
+
+async def test_a_face_the_scale_rules_out_yields_to_the_cat_it_weighs_like(pet_registry):
+    """2026-12-09 09:04: 4.46 kg, 150 g from İskender and 720 g from Poppy,
+    and the camera said Poppy -- it saw the cat looking in, not the one on
+    the scale."""
+    isk, pop = await _cats(pet_registry)
+    row = _visit("f:10", weight=4460, pet_ref=pop)
+    await pet_registry.attribute(row)
+    assert (row["pet_id"], row["attribution"]) == (isk, "weight")
+
+
+async def test_a_face_stands_when_the_weight_fits_nobody(pet_registry):
+    # Both cats at once, or a paw on the edge: the face is the only identity.
+    isk, _ = await _cats(pet_registry)
+    for uid, grams in (("both:10", 8100), ("paw:10", 1200)):
+        row = _visit(uid, weight=grams, pet_ref=isk)
+        await pet_registry.attribute(row)
+        assert (row["pet_id"], row["attribution"]) == (isk, "face"), grams
 
 
 async def test_only_a_weighed_toilet_report_is_ever_guessed(pet_registry):
@@ -133,23 +152,53 @@ async def test_a_weighed_report_inherits_the_face_its_session_already_has(
         pet_registry, event_store):
     isk, _ = await _cats(pet_registry)
     await pet_registry.record(_visit("s:24", pet_ref=isk, kind="pet"))  # recognition first
-    await pet_registry.record(_visit("s:10", weight=3900))  # weighs like Poppy
+    await pet_registry.record(_visit("s:10", weight=4400))
 
     row = {r["event_uid"]: r for r in await event_store.all_events()}["s:10"]
     assert (row["pet_id"], row["attribution"]) == (isk, "face")
 
 
-async def test_a_late_face_match_takes_the_visit_back_from_a_weight_guess(
+async def test_a_late_face_match_confirms_a_weight_guess(pet_registry, event_store):
+    _, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=3900))
+    await pet_registry.record(_visit("s:24", pet_ref=pop, kind="pet"))
+
+    row = {r["event_uid"]: r for r in await event_store.all_events()}["s:10"]
+    assert (row["pet_id"], row["attribution"]) == (pop, "face")
+
+
+async def test_a_late_face_match_does_not_take_a_visit_its_weighing_rules_out(
         pet_registry, event_store):
     isk, pop = await _cats(pet_registry)
     pub = _publisher()
-    await pet_registry.record(_visit("s:10", weight=3900), pub)
-    await pet_registry.record(_visit("s:24", pet_ref=isk, kind="pet"), pub)
+    await pet_registry.record(_visit("s:10", weight=4460, ts=_now()), pub)  # İskender
+    await pet_registry.record(_visit("s:24", pet_ref=pop, kind="pet", ts=_now()), pub)
 
-    row = {r["event_uid"]: r for r in await event_store.all_events()}["s:10"]
-    assert (row["pet_id"], row["attribution"]) == (isk, "face")
-    # Poppy lost the visit, so her stats were republished too.
+    rows = {r["event_uid"]: r for r in await event_store.all_events()}
+    assert (rows["s:10"]["pet_id"], rows["s:10"]["attribution"]) == (isk, "weight")
+    # The sighting is not named Poppy either: the visit was not hers.
+    assert (rows["s:24"]["pet_id"], rows["s:24"]["attribution"]) == (None, None)
+    assert (await event_store.pet_visit_stats(pop))["visits_today"] == 0
+
+
+async def test_an_early_face_match_the_weighing_rules_out_is_dropped(pet_registry, event_store):
+    isk, pop = await _cats(pet_registry)
+    pub = _publisher()
+    await pet_registry.record(_visit("s:24", pet_ref=pop, kind="pet"), pub)  # face first
+    await pet_registry.record(_visit("s:10", weight=4460), pub)
+
+    rows = {r["event_uid"]: r for r in await event_store.all_events()}
+    assert (rows["s:10"]["pet_id"], rows["s:10"]["attribution"]) == (isk, "weight")
+    assert (rows["s:24"]["pet_id"], rows["s:24"]["attribution"]) == (None, None)
+    # Poppy had the sighting for a moment, so her stats were republished.
     assert any(t == f"petkit-local/pet/{pop}/state" for t, _, _ in pub._client.published[-6:])
+
+
+async def test_a_wrong_face_weight_is_not_learned_by_either_cat(pet_registry):
+    isk, pop = await _cats(pet_registry)
+    await pet_registry.record(_visit("s:10", weight=4460, pet_ref=pop))
+    assert (await pet_registry.get(pop))["learned_weight"] is None
+    assert (await pet_registry.get(isk))["learned_weight"] == 4460
 
 
 # --- manual correction -------------------------------------------------------

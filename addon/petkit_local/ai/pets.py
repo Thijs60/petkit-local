@@ -472,10 +472,13 @@ class PetRegistry:
 
         1. The stored row is a user correction (`manual`) — a device retrying
            a report must not undo it.
-        2. The device recognised a face we can resolve (`face`).
+        2. The device recognised a face we can resolve (`face`) — unless the
+           visit's weighing rules that cat out and fits exactly one other
+           (`weight_overrules`).
         3. A weighed toilet report whose session already has a certain
            identity — the recognition result is often a SEPARATE report of the
-           same visit and may arrive first — inherits it.
+           same visit and may arrive first — inherits it, on the same
+           condition.
         4. A weighed toilet report matching exactly one pet's reference weight
            (`weight`). Ambiguous or out-of-range stays unattributed: a wrong
            name is worse than no name.
@@ -490,24 +493,71 @@ class PetRegistry:
             return
         # Only a manual correction names a second cat; nothing below does.
         row["co_pet_id"] = None
+        device_id = row.get("device_id")
+        weight = visit_weight(row)
 
         pet_id = await self.resolve_pet_ref(row.get("pet_ref"))
         if pet_id is not None:
-            row["pet_id"], row["attribution"] = pet_id, ATTR_FACE
+            weights = [weight] if weight is not None else await self._session_weights(row)
+            other = None
+            for w in weights:
+                other = await self.weight_overrules(pet_id, w, device_id)
+                if other is not None:
+                    break
+            if other is None:
+                row["pet_id"], row["attribution"] = pet_id, ATTR_FACE
+                return
+            log.info("Event %s: the camera named pet %s but the scale says pet %s",
+                     row.get("event_uid"), pet_id, other)
+            # Only the weighed report is ever named by weight.
+            row["pet_id"], row["attribution"] = (
+                (other, ATTR_WEIGHT) if weight is not None else (None, None))
             return
         row["pet_id"], row["attribution"] = None, None
 
-        weight = visit_weight(row)
         if weight is None:
             return
-        known = await self._store.session_attribution(row.get("device_id"),
-                                                      row.get("related_event"))
+        known = await self._store.session_attribution(device_id, row.get("related_event"))
         if known is not None:
-            row["pet_id"], row["attribution"], row["co_pet_id"] = known
-            return
-        match = await self.match_weight(weight, row.get("device_id"))
+            known_pet, known_how, _ = known
+            if (known_how == ATTR_MANUAL or known_pet is None
+                    or await self.weight_overrules(known_pet, weight, device_id) is None):
+                row["pet_id"], row["attribution"], row["co_pet_id"] = known
+                return
+        match = await self.match_weight(weight, device_id)
         if match is not None:
             row["pet_id"], row["attribution"] = match, ATTR_WEIGHT
+
+    async def weight_overrules(self, pet_id: int, weight: float,
+                               device_id: int | None) -> int | None:
+        """The other pet a weighing names instead of `pet_id`, or None.
+
+        A face match is the camera's word and is usually right, but with two
+        cats it can name the one looking in rather than the one on the scale:
+        a 4.46 kg visit by the 4.6 kg cat was given to the 3.7 kg one. So the
+        face yields when the weighing is out of its cat's range AND fits
+        exactly one other pet. Out of everyone's range (both cats at once, a
+        paw on the edge, a reference that drifted) the face stands: it is
+        then the only identity there is, and `plausible` already keeps that
+        weighing out of what is learned.
+        """
+        pet = await self.get(pet_id)
+        if pet is None or plausible(reference_weight(pet), weight, weight_tolerance(pet)):
+            return None
+        match = await self.match_weight(weight, device_id)
+        return match if match is not None and match != pet_id else None
+
+    async def _session_weights(self, row: dict) -> list[float]:
+        """The weighings other reports of this row's visit already carry."""
+        rows = await self._store.session_events(row.get("device_id"), row.get("related_event"))
+        weights = []
+        for other in rows:
+            if other.get("event_uid") == row.get("event_uid"):
+                continue
+            w = visit_weight(other)
+            if w is not None:
+                weights.append(w)
+        return weights
 
     async def match_weight(self, weight: float, device_id: int | None) -> int | None:
         """The ONE pet whose reference weight is within tolerance, else None.
@@ -612,7 +662,19 @@ class PetRegistry:
         if pet_id is not None:
             touched.add(pet_id)
             if row.get("attribution") == ATTR_FACE:
+                pet = await self.get(pet_id)
+
+                def rules_out(other: dict) -> bool:
+                    w = visit_weight(other)
+                    return (pet is not None and w is not None
+                            and not plausible(reference_weight(pet), w, weight_tolerance(pet)))
+
                 touched |= await self._store.promote_session_to_face(
+                    row.get("device_id"), row.get("related_event"), pet_id, keep=rules_out)
+            elif row.get("attribution") == ATTR_WEIGHT:
+                # The scale named this cat; a face name the visit already has
+                # for another one was the camera seeing the wrong cat.
+                touched |= await self._store.clear_session_faces(
                     row.get("device_id"), row.get("related_event"), pet_id)
             co_pet_id = row.get("co_pet_id")
             if co_pet_id is not None:

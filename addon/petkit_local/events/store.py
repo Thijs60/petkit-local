@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -882,25 +882,66 @@ class EventStore:
                 return pet_id, attribution, None
         return None
 
+    async def session_events(self, device_id: int, related_event: str | None
+                             ) -> list[dict[str, Any]]:
+        """Every stored report of one visit session, oldest first."""
+        if not related_event:
+            return []
+        async with self._read() as session:
+            rows = await session.scalars(
+                select(Event).where(Event.device_id == device_id,
+                                    Event.related_event == related_event)
+                .order_by(Event.ts))
+            return [r.as_dict() for r in rows]
+
     async def promote_session_to_face(self, device_id: int, related_event: str | None,
-                                      pet_id: int) -> set[int]:
+                                      pet_id: int,
+                                      keep: Callable[[dict[str, Any]], bool] | None = None,
+                                      ) -> set[int]:
         """A face match arrived: move the session's weight guesses onto it.
 
         The recognition result can land on a different report than the one
-        carrying the weight, and after it. Face always wins, so any `weight`
-        row of the same session is re-attributed. Returns the pet ids those
-        rows held before, so their HA stats can be republished.
+        carrying the weight, and after it, so a `weight` row of the same
+        session is re-attributed -- unless `keep(row)` says its weighing
+        rules this cat out (`ai/pets.py::PetRegistry.record`). Returns the pet
+        ids the moved rows held before, so their HA stats can be republished.
         """
         if not related_event:
             return set()
         where = (Event.device_id == device_id, Event.related_event == related_event,
                  Event.attribution == ATTR_WEIGHT)
         async with self._write() as session:
-            before = set(await session.scalars(select(Event.pet_id).where(*where)))
+            rows = [r.as_dict() for r in await session.scalars(select(Event).where(*where))]
+            moved = [r for r in rows if keep is None or not keep(r)]
+            if not moved:
+                return set()
             await session.execute(
-                update(Event).where(*where).values(pet_id=pet_id, attribution=ATTR_FACE),
+                update(Event).where(Event.id.in_([r["id"] for r in moved]))
+                .values(pet_id=pet_id, attribution=ATTR_FACE),
                 execution_options=_NO_SYNC)
-        return {p for p in before if p is not None and p != pet_id}
+        return {r["pet_id"] for r in moved if r["pet_id"] is not None and r["pet_id"] != pet_id}
+
+    async def clear_session_faces(self, device_id: int, related_event: str | None,
+                                  except_pet: int | None) -> set[int]:
+        """Drop the `face` names of one session that are not `except_pet`.
+
+        For a visit whose weighing named another cat: the camera saw this one,
+        the scale did not. Returns the pet ids that lost rows.
+        """
+        if not related_event:
+            return set()
+        where = [Event.device_id == device_id, Event.related_event == related_event,
+                 Event.attribution == ATTR_FACE]
+        if except_pet is not None:
+            where.append(Event.pet_id != except_pet)
+        async with self._write() as session:
+            before = set(await session.scalars(select(Event.pet_id).where(*where)))
+            if not before:
+                return set()
+            await session.execute(
+                update(Event).where(*where).values(pet_id=None, attribution=None),
+                execution_options=_NO_SYNC)
+        return {p for p in before if p is not None}
 
     async def reassign_session(self, event_id: int, pet_id: int | None,
                                co_pet_id: int | None = None

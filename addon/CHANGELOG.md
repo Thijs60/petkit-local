@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The camera no longer names a cat the scale rules out.** With two cats, the
+  box's face match can name the one looking in rather than the one on the
+  scale: a 4.46 kg visit by the 4.6 kg cat went to the 3.7 kg one. A face
+  match now yields when the visit's weighing is outside that cat's range and
+  fits exactly one other cat, and that holds whichever report of the visit
+  arrives first. A weighing that fits nobody (both cats at once, a paw on the
+  edge) leaves the face match standing. Corrections made by hand are untouched.
 - **A cat's weight no longer jumps on one odd weighing.** Two cats on the scale
   at once read as one 8 kg cat, and that weighing was averaged into the cat's
   learned weight, which then no longer matched any of her real visits, so
