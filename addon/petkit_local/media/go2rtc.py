@@ -71,8 +71,25 @@ API_ADDR = "127.0.0.1:1984"
 #: state, so this is polled rather than subscribed to.
 SUPERVISE_INTERVAL_SECONDS = 30.0
 
-#: How long a probe result is trusted. Long on purpose — see `probe_stream`.
+#: How long a probe that FOUND the stream is trusted. Long on purpose — see
+#: `probe_stream`.
 PROBE_TTL_SECONDS = 600.0
+
+#: How soon a probe that found NOTHING is asked again. Short, because a miss is
+#: usually transient and trusting it is expensive. Measured on a T6
+#: (2026-12-10 18:16): after a toilet visit the device's app restarted under
+#: load, one probe landed in that window, and caching its "no" for
+#: `PROBE_TTL_SECONDS` took the stream out of go2rtc for exactly ten minutes —
+#: while the device was back and streaming after about two. Frigate recording it
+#: 24/7 lost those ten minutes, several times a day.
+PROBE_RETRY_SECONDS = 30.0
+
+#: Consecutive misses before a stream that WAS available is withdrawn. At
+#: `PROBE_RETRY_SECONDS` apart that is about three minutes of silence: longer
+#: than an app restart, short enough that a device whose patch was really wiped
+#: stops being advertised soon. A device never seen streaming needs no grace —
+#: one miss leaves it where it already is.
+PROBE_MISSES_TO_WITHDRAW = 6
 
 #: The first bytes of an FLV file. An open port is NOT evidence of a stream, so
 #: this signature is what the probe actually requires.
@@ -260,6 +277,8 @@ class Go2rtc:
         #: petkit_id -> (monotonic deadline, verdict). Probing costs one of the
         #: device's connections, and tserver only reliably has one.
         self._probes: dict[int, tuple[float, bool]] = {}
+        #: petkit_id -> consecutive failed probes, for `PROBE_MISSES_TO_WITHDRAW`.
+        self._probe_misses: dict[int, int] = {}
         #: stream name -> the task holding it open (`warm`), and until when.
         self._warm: dict[str, asyncio.Task] = {}
         self._warm_until: dict[str, float] = {}
@@ -319,6 +338,12 @@ class Go2rtc:
         A device being watched right now is skipped: go2rtc holds its only
         connection, and a probe would take the slot and come back saying there
         is no stream.
+
+        A hit is believed at once and for long; a miss is neither. It is asked
+        again after `PROBE_RETRY_SECONDS`, and a stream that was available is
+        only withdrawn after `PROBE_MISSES_TO_WITHDRAW` misses in a row.
+        Withdrawing is not free: it rewrites go2rtc's config and RESTARTS it,
+        which also cuts every viewer of every other camera.
         """
         busy = await self._watched_streams() if self.running else set()
         now = time.monotonic()
@@ -326,19 +351,33 @@ class Go2rtc:
             if not device.is_camera or stream_name(device) in busy:
                 continue
             ip = (device.state or {}).get("ip", "")
+            pid = device.petkit_id
             if not ip:
                 device.state.pop(STREAM_AVAILABLE, None)
-                self._probes.pop(device.petkit_id, None)
+                self._probes.pop(pid, None)
+                self._probe_misses.pop(pid, None)
                 continue
-            deadline, _ = self._probes.get(device.petkit_id, (0.0, False))
+            deadline, _ = self._probes.get(pid, (0.0, False))
             if deadline > now:
                 continue
             available = await probe_stream(ip)
-            self._probes[device.petkit_id] = (now + PROBE_TTL_SECONDS, available)
             if available:
+                self._probes[pid] = (now + PROBE_TTL_SECONDS, True)
+                self._probe_misses.pop(pid, None)
                 device.state[STREAM_AVAILABLE] = True
-            else:
+                continue
+            self._probes[pid] = (now + PROBE_RETRY_SECONDS, False)
+            misses = self._probe_misses.get(pid, 0) + 1
+            self._probe_misses[pid] = misses
+            if not device.state.get(STREAM_AVAILABLE):
+                continue
+            if misses >= PROBE_MISSES_TO_WITHDRAW:
+                log.info("go2rtc: %s served no stream on %d probes in a row, withdrawing it",
+                         stream_name(device), misses)
                 device.state.pop(STREAM_AVAILABLE, None)
+            else:
+                log.info("go2rtc: probe of %s found no stream (%d/%d), keeping it for now",
+                         stream_name(device), misses, PROBE_MISSES_TO_WITHDRAW)
 
     # --- warm-up --------------------------------------------------------------
     #

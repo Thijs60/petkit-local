@@ -224,7 +224,6 @@ async def test_probing_continues_while_go2rtc_runs_with_nobody_watching(tmp_path
 
     await s.refresh_probes()
     assert calls == ["192.0.2.10"]
-    assert g.STREAM_AVAILABLE not in d.state
 
 
 async def test_an_unreachable_go2rtc_api_suspends_probing_rather_than_guessing(tmp_path, monkeypatch):
@@ -235,12 +234,97 @@ async def test_an_unreachable_go2rtc_api_suspends_probing_rather_than_guessing(t
     assert await s._watched_streams() == {"1"}
 
 
-async def test_a_failed_probe_clears_a_previous_yes(tmp_path, monkeypatch):
-    async def gone(ip, *a, **kw):
-        return False
+class _Clock:
+    """`time.monotonic` under the test's control."""
 
-    monkeypatch.setattr(g, "probe_stream", gone)
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _scripted(monkeypatch, answers):
+    """Make `probe_stream` return `answers` in order; returns the call log."""
+    calls = []
+    it = iter(answers)
+
+    async def probe(ip, *a, **kw):
+        calls.append(ip)
+        return next(it)
+
+    monkeypatch.setattr(g, "probe_stream", probe)
+    return calls
+
+
+async def test_one_missed_probe_does_not_withdraw_a_stream(tmp_path, monkeypatch):
+    """The 18:16 incident on a T6: its app restarted after a toilet visit, one
+    probe landed in that window, and the stream left go2rtc for ten minutes."""
+    _scripted(monkeypatch, [False])
     d = _cam()
+    s = _sidecar(_registry(d), tmp_path)
+    await s.refresh_probes()
+    assert d.state[g.STREAM_AVAILABLE] is True
+
+
+async def test_a_miss_is_asked_again_soon_not_after_the_long_ttl(tmp_path, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(g.time, "monotonic", clock)
+    calls = _scripted(monkeypatch, [False, True])
+    s = _sidecar(_registry(_cam()), tmp_path)
+
+    await s.refresh_probes()
+    clock.now += g.PROBE_RETRY_SECONDS - 1
+    await s.refresh_probes()
+    assert len(calls) == 1
+    clock.now += 1
+    await s.refresh_probes()
+    assert len(calls) == 2
+
+
+async def test_a_stream_is_withdrawn_only_after_misses_in_a_row(tmp_path, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(g.time, "monotonic", clock)
+    n = g.PROBE_MISSES_TO_WITHDRAW
+    _scripted(monkeypatch, [False] * n)
+    d = _cam()
+    s = _sidecar(_registry(d), tmp_path)
+
+    for _ in range(n - 1):
+        await s.refresh_probes()
+        clock.now += g.PROBE_RETRY_SECONDS
+    assert d.state[g.STREAM_AVAILABLE] is True
+    await s.refresh_probes()
+    assert g.STREAM_AVAILABLE not in d.state
+
+
+async def test_a_hit_resets_the_miss_count(tmp_path, monkeypatch):
+    """Misses must be CONSECUTIVE: a device that flickers but keeps coming back
+    is serving a stream, and withdrawing it would restart go2rtc for nothing."""
+    clock = _Clock()
+    monkeypatch.setattr(g.time, "monotonic", clock)
+    n = g.PROBE_MISSES_TO_WITHDRAW
+    _scripted(monkeypatch, [False] * (n - 1) + [True] + [False] * (n - 1))
+    d = _cam()
+    s = _sidecar(_registry(d), tmp_path)
+
+    for _ in range(2 * n - 1):
+        await s.refresh_probes()
+        clock.now += g.PROBE_TTL_SECONDS  # past either deadline
+    assert d.state[g.STREAM_AVAILABLE] is True
+
+
+async def test_a_hit_restores_a_withdrawn_stream_at_once(tmp_path, monkeypatch):
+    _scripted(monkeypatch, [True])
+    d = _cam(available=False)
+    s = _sidecar(_registry(d), tmp_path)
+    await s.refresh_probes()
+    assert d.state[g.STREAM_AVAILABLE] is True
+
+
+async def test_a_camera_never_seen_streaming_stays_unavailable_on_a_miss(tmp_path, monkeypatch):
+    _scripted(monkeypatch, [False])
+    d = _cam(available=False)
     s = _sidecar(_registry(d), tmp_path)
     await s.refresh_probes()
     assert g.STREAM_AVAILABLE not in d.state
