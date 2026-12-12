@@ -1043,8 +1043,16 @@ class EventStore:
             latest_row = await session.scalar(
                 select(Event).where(*visit).order_by(Event.ts.desc()).limit(1))
             latest = latest_row.as_dict() if latest_row else None
-            visits_today = await session.scalar(
-                select(func.count()).select_from(Event).where(*visit, Event.ts >= day_start))
+            # Visits, not reports: one visit is several toilet reports (the
+            # "Weight check" and the "Toilet visit" share an event_id) and the
+            # camera's face match can name more than one of them, so counting
+            # rows gave a cat two visits for one. A report with no session id
+            # can only be a visit of its own.
+            visits_today = len({
+                rel if rel else f"id:{row_id}"
+                for row_id, rel in await session.execute(
+                    select(Event.id, Event.related_event)
+                    .where(*visit, Event.ts >= day_start))})
 
             weight = None
             duration = None

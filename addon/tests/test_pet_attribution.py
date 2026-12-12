@@ -365,6 +365,20 @@ async def test_a_visit_can_be_both_cats_and_counts_for_each(pet_registry, event_
     assert {f"petkit-local/pet/{isk}/state", f"petkit-local/pet/{pop}/state"} <= published
 
 
+async def test_a_visit_is_counted_once_however_many_reports_name_the_cat(
+        pet_registry, event_store):
+    """The weight check and the visit summary share one session, and a face
+    match can name both: Poppy reached "8 visits" on a day of 7 in total."""
+    isk, pop = await _cats(pet_registry)
+    now = _now()
+    await pet_registry.record(_visit("a:9", weight=3900, pet_ref=pop, related="a", ts=now))
+    await pet_registry.record(_visit("a:10", weight=3900, pet_ref=pop, related="a", ts=now + 5))
+    await pet_registry.record(_visit("b:10", weight=4500, related="b", ts=now + 60))
+
+    assert (await event_store.pet_visit_stats(pop))["visits_today"] == 1
+    assert (await event_store.pet_visit_stats(isk))["visits_today"] == 1
+
+
 async def test_a_shared_visit_is_not_either_cats_last_weight(pet_registry, event_store):
     isk, pop = await _cats(pet_registry)
     await pet_registry.record(_visit("a:10", weight=4580, pet_ref=isk, related="a", ts=T0))
