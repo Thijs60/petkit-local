@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A feeder's plan can change for one day without touching its schedule.**
+  The panel's "Schedule a Feed" section is now "Upcoming feeds": the coming
+  week's meals, each with a Skip button (and Restore once skipped), next to the
+  one-off feeds, which can be cancelled. A skipped meal is left out of the
+  list of upcoming feeds the feeder is handed, the way the cloud lists a day's
+  meals; the recurring meal stays in the schedule. A schedule save keeps the
+  skips and one-offs.
+- **A one-off feed reaches a feeder on MQTT straight away.** Adding or
+  cancelling one only queued a heartbeat command, and a feeder on MQTT stops
+  polling the heartbeat, so the change sat unseen until it reconnected. It is
+  now pushed over MQTT as the cloud pushes a schedule.
 - **A Purobot Ultra accepts a new bag cartridge without PetKit.** After a
   cartridge swap the T6 asks the server to approve the new cartridge
   (`dev_package_auth`) and refuses every cleaning (`package_U`) until it gets an

@@ -394,31 +394,56 @@ onAction('delete-device', async el => {
   loadDevices();
 });
 
-// --- deferred feeds ---
+// --- upcoming feeds: the coming week's meals (skippable) and one-off feeds ---
 
 async function loadDeferred(deviceId) {
   const el = document.getElementById('deferred-' + deviceId);
   if (!el) return;
-  const r = await api('devices/' + encodeURIComponent(deviceId) + '/deferred-feed');
-  const items = r.deferred || [];
+  const r = await api('devices/' + encodeURIComponent(deviceId) + '/upcoming-feeds');
+  const items = r.feeds || [];
   if (!items.length) {
-    el.innerHTML = '<p class="sub">No scheduled feeds.</p>';
+    el.innerHTML = '<p class="sub">Nothing scheduled for the coming week.</p>';
     return;
   }
+  const dev = esc(String(deviceId));
+  let lastDay = '';
   el.innerHTML = items
-    .map(d => {
-      const dt = new Date(d.fire_at * 1000);
-      const when =
-        dt.toLocaleDateString() +
-        ' ' +
-        dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      return `<div class="row" style="align-items:center;gap:8px;margin:4px 0">
-      <span style="flex:1">${esc(when)} — H1: ${d.a1}, H2: ${d.a2}</span>
-      <button class="act mini-ex danger" data-action="delete-deferred" data-id="${esc(String(deviceId))}" data-fid="${esc(d.id)}">Delete</button>
-    </div>`;
+    .map(f => {
+      const dt = new Date(f.fire_at * 1000);
+      const day = dt.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
+      const head =
+        day !== lastDay ? `<div class="sub" style="margin:10px 0 2px">${esc(day)}</div>` : '';
+      lastDay = day;
+      const time = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const what = `${esc(time)} — H1: ${esc(String(f.a1))}, H2: ${esc(String(f.a2))}`;
+      const fid = esc(f.id);
+      let label, button;
+      if (f.kind === 'once') {
+        label = `${what} <span class="sub">(one-off)</span>`;
+        button = `<button class="act mini-ex danger" data-action="delete-deferred" data-id="${dev}" data-fid="${fid}">Cancel</button>`;
+      } else if (f.skipped) {
+        label = `<s>${what}</s> <span class="sub">(skipped)</span>`;
+        button = `<button class="act mini-ex" data-action="skip-meal" data-id="${dev}" data-fid="${fid}" data-skip="0">Restore</button>`;
+      } else {
+        label = what;
+        button = `<button class="act mini-ex danger" data-action="skip-meal" data-id="${dev}" data-fid="${fid}" data-skip="1">Skip</button>`;
+      }
+      return `${head}<div class="row" style="align-items:center;gap:8px;margin:4px 0">
+      <span style="flex:1">${label}</span>${button}</div>`;
     })
     .join('');
 }
+
+onAction('skip-meal', async el => {
+  const skip = el.dataset.skip === '1';
+  const r = await api('devices/' + encodeURIComponent(el.dataset.id) + '/upcoming-feeds', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: el.dataset.fid, skip }),
+  });
+  toast(r.ok ? (skip ? 'Meal skipped' : 'Meal restored') : 'Error: ' + (r.error || 'failed'));
+  loadDeferred(el.dataset.id);
+});
 
 onAction('add-deferred', async el => {
   const form = document.getElementById('deferred-form-' + el.dataset.id);
@@ -448,7 +473,7 @@ onAction('delete-deferred', async el => {
       encodeURIComponent(el.dataset.fid),
     { method: 'DELETE' },
   );
-  toast(r.ok ? 'Removed' : 'Error: ' + (r.error || 'failed'));
+  toast(r.ok ? 'One-off feed cancelled' : 'Error: ' + (r.error || 'failed'));
   loadDeferred(el.dataset.id);
 });
 
@@ -835,7 +860,7 @@ function renderPanelBody(d) {
 
   ${
     d.is_feeder
-      ? `<div class="card"><details class="adv" data-toggle="dev-sec" data-id="${esc(d.id)}" data-sec="deferred" ${secOpen(d.id, 'deferred', false) ? 'open' : ''}><summary>Schedule a Feed</summary>
+      ? `<div class="card"><details class="adv" data-toggle="dev-sec" data-id="${esc(d.id)}" data-sec="deferred" ${secOpen(d.id, 'deferred', false) ? 'open' : ''}><summary>Upcoming feeds</summary>
     <div id="deferred-${esc(d.id)}"><p class="sub">Loading...</p></div>
     <div style="margin-top:10px" class="row" id="deferred-form-${esc(d.id)}">
       <input type="date" data-field="date" style="flex:1">
@@ -844,7 +869,7 @@ function renderPanelBody(d) {
       <input type="number" data-field="a2" min="0" max="20" value="0" style="width:60px" placeholder="H2">
       <button class="act" data-action="add-deferred" data-id="${esc(d.id)}">Add</button>
     </div>
-    <p class="sub" style="margin-top:4px">Date, time, portions hopper 1, portions hopper 2.</p>
+    <p class="sub" style="margin-top:4px">Add a one-off feed: date, time, portions hopper 1, portions hopper 2. Skipping a meal or cancelling a one-off changes that one day only; the schedule stays as it is.</p>
   </details></div>`
       : ''
   }

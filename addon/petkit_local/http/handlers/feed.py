@@ -79,6 +79,68 @@ def migrate_minute_schedule(feed: dict) -> bool:
     return True
 
 
+#: ``feed_schedule`` key holding the meal instances cancelled for one day —
+#: ``s_YYYYMMDD_SSSSS`` ids, the same ones ``latest[]`` names. A skipped meal is
+#: left out of ``latest``, so the device is never handed it; the recurring meal
+#: itself stays in ``schedule``. Ids whose day has passed are pruned.
+SKIPPED_KEY = "skipped"
+
+#: How many local days ahead the panel lists meals, and so how far ahead one
+#: can be skipped. ``latest`` itself only ever reaches the end of tomorrow.
+UPCOMING_DAYS = 7
+
+
+def _meal_instances(feed: dict, now: float, days: int) -> list[dict]:
+    """Every recurring meal still to fire in the next ``days`` local days.
+
+    Each is ``{"id": "s_YYYYMMDD_SSSSS", "fire_at", "a1", "a2"}`` — the id the
+    cloud gives that day's instance of the meal in ``latest[]``.
+    """
+    result = []
+    cutoff = _local_midnight(now, days)
+    for day_offset in range(days):
+        day_start = _local_midnight(now, day_offset)
+        noon = time.localtime(day_start + 43200)
+        # PetKit weekday: Sunday=1 .. Saturday=7; tm_wday: Monday=0.
+        pk_wd = (noon.tm_wday + 2) % 7 or 7
+        date_str = time.strftime("%Y%m%d", noon)
+        for group in feed.get("schedule") or []:
+            if not isinstance(group, dict):
+                continue
+            days_on = str(group.get("re", "")).split(",")
+            if str(pk_wd) not in (d.strip() for d in days_on):
+                continue
+            for item in group.get("it") or []:
+                if not isinstance(item, dict):
+                    continue
+                t_secs = item.get("t", 0)
+                fire = day_start + t_secs
+                if not now < fire < cutoff:
+                    continue
+                result.append({
+                    "id": f"s_{date_str}_{t_secs}",
+                    "fire_at": fire,
+                    "a1": item.get("a1", 0),
+                    "a2": item.get("a2", 0),
+                })
+    return result
+
+
+def _prune_skipped(feed: dict, now: float) -> set[str]:
+    """The skipped ids still ahead of us; any from a past day are dropped."""
+    skipped = feed.get(SKIPPED_KEY)
+    if not isinstance(skipped, list):
+        if SKIPPED_KEY in feed:
+            feed.pop(SKIPPED_KEY)
+        return set()
+    today = time.strftime("%Y%m%d", time.localtime(now))
+    keep = [s for s in skipped
+            if isinstance(s, str) and s.startswith("s_") and s[2:10] >= today]
+    if len(keep) != len(skipped):
+        feed[SKIPPED_KEY] = keep
+    return set(keep)
+
+
 def _build_latest(feed: dict, now: float) -> list[dict]:
     """Compute ``latest[]``: every feed firing today or tomorrow, local days.
 
@@ -92,31 +154,16 @@ def _build_latest(feed: dict, now: float) -> list[dict]:
     match its weekdays — no capture contradicts it and the device re-polls
     after the last entry anyway (``nextTick``).
 
-    Expired deferred feeds are pruned from ``feed`` as a side effect.
+    A meal instance listed under ``SKIPPED_KEY`` is left out. Expired deferred
+    feeds and past skips are pruned from ``feed`` as a side effect.
     """
-    result = []
     cutoff = _local_midnight(now, 2)  # end of tomorrow
-
-    for day_offset in (0, 1):
-        day_start = _local_midnight(now, day_offset)
-        # PetKit weekday: Sunday=1 .. Saturday=7; tm_wday: Monday=0.
-        pk_wd = (time.localtime(day_start + 43200).tm_wday + 2) % 7 or 7
-        date_str = time.strftime("%Y%m%d", time.localtime(day_start + 43200))
-        for group in feed.get("schedule") or []:
-            days = str(group.get("re", "")).split(",")
-            if str(pk_wd) not in (d.strip() for d in days):
-                continue
-            for item in group.get("it") or []:
-                t_secs = item.get("t", 0)
-                fire = day_start + t_secs
-                if not now < fire < cutoff:
-                    continue
-                result.append({
-                    "id": f"s_{date_str}_{t_secs}",
-                    "t": int(fire - now),
-                    "a1": item.get("a1", 0),
-                    "a2": item.get("a2", 0),
-                })
+    skipped = _prune_skipped(feed, now)
+    result = [
+        {"id": m["id"], "t": int(m["fire_at"] - now), "a1": m["a1"], "a2": m["a2"]}
+        for m in _meal_instances(feed, now, 2)
+        if m["id"] not in skipped
+    ]
 
     deferred = feed.get("deferred") or []
     remaining = []
@@ -146,6 +193,64 @@ def _compute_next_tick(latest: list[dict]) -> int:
     if not latest:
         return _EMPTY_TICK
     return max(entry["t"] for entry in latest)
+
+
+def feed_wire(feed: dict, now: float) -> dict:
+    """The ``feed`` value a ``property.set`` carries — the cloud's push shape.
+
+    ``schedule`` + ``latest`` + ``nextTick``, all three, because the
+    firmware's ``pk_schmg_parse_schedule`` stalls at a missing ``latest``. One
+    builder for every writer, so a skip or a one-off reaches the device in
+    exactly the shape a schedule save does.
+    """
+    latest = _build_latest(feed, now)
+    return {
+        "schedule": [{"re": g.get("re", ""), "it": g.get("it", [])}
+                     for g in feed.get("schedule") or [] if isinstance(g, dict)],
+        "nextTick": _compute_next_tick(latest),
+        "latest": latest,
+    }
+
+
+def upcoming_feeds(feed: dict, now: float, days: int = UPCOMING_DAYS) -> list[dict]:
+    """Every feed coming up in the next ``days`` local days, soonest first.
+
+    Recurring meals (``kind: "meal"``, with ``skipped``) and one-off feeds
+    (``kind: "once"``) together — what the panel lists and lets you cancel.
+    """
+    skipped = _prune_skipped(feed, now)
+    result = [{**m, "kind": "meal", "skipped": m["id"] in skipped}
+              for m in _meal_instances(feed, now, days)]
+    cutoff = _local_midnight(now, days)
+    for d in feed.get("deferred") or []:
+        fire_at = d.get("fire_at", 0) if isinstance(d, dict) else 0
+        if now < fire_at < cutoff:
+            result.append({"id": d.get("id", ""), "fire_at": fire_at,
+                           "a1": d.get("a1", 0), "a2": d.get("a2", 0),
+                           "kind": "once", "skipped": False})
+    result.sort(key=lambda x: x["fire_at"])
+    return result
+
+
+def set_meal_skipped(feed: dict, meal_id: str, skip: bool, now: float) -> bool:
+    """Skip (or restore) one day's instance of a recurring meal.
+
+    Only an instance still to come may be skipped — anything else would sit in
+    the list meaning nothing. Restoring accepts any id, so a skip can always be
+    undone. Returns False when there was nothing to skip.
+    """
+    skipped = _prune_skipped(feed, now)
+    if skip:
+        if meal_id not in {m["id"] for m in _meal_instances(feed, now, UPCOMING_DAYS)}:
+            return False
+        skipped.add(meal_id)
+    else:
+        skipped.discard(meal_id)
+    if skipped:
+        feed[SKIPPED_KEY] = sorted(skipped)
+    else:
+        feed.pop(SKIPPED_KEY, None)
+    return True
 
 
 async def handle_feed_get(request: web.Request) -> web.Response:

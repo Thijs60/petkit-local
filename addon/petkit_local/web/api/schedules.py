@@ -17,7 +17,7 @@ from aiohttp import web
 from petkit_local.devices import defaults
 from petkit_local.devices.base import encode_multi_range
 from petkit_local.ha.commands import PROPERTY_SET_SUFFIX, make_mqtt_property_set
-from petkit_local.http.handlers.feed import _build_latest, _compute_next_tick
+from petkit_local.http.handlers.feed import feed_wire, set_meal_skipped, upcoming_feeds
 from petkit_local.utils.coerce import to_int
 from petkit_local.web.api._common import _deliver, _device_or_404, _json_body
 
@@ -234,22 +234,14 @@ async def api_save_schedule(request: web.Request) -> web.Response:
         feed = _clean_feed_schedule(raw)
         if feed is None:
             return web.json_response({"error": "not a valid feeding schedule"}, status=400)
+        # A schedule save replaces the meals, but the one-offs and today's
+        # skips are not part of what the editor sends — keep them.
+        for key in ("deferred", "skipped"):
+            if key in (d.config.get("feed_schedule") or {}):
+                feed[key] = d.config["feed_schedule"][key]
         d.config["feed_schedule"] = feed
         reg.save()
-        _push_feed_get(d, hub, bridge, feed)
-        now = time.time()
-        latest = _build_latest(feed, now)
-        wire_groups = []
-        for g in feed.get("schedule", []):
-            wire_groups.append({"re": g.get("re", ""), "it": g.get("it", [])})
-        wire = {
-            "schedule": wire_groups,
-            "nextTick": _compute_next_tick(latest),
-            "latest": latest,
-        }
-        mqtt_cmd = make_mqtt_property_set(
-            {"feed": json.dumps(wire, separators=(",", ":"))})
-        return await _deliver(hub, bridge, d, PROPERTY_SET_SUFFIX, mqtt_cmd)
+        return await _send_feed(d, hub, bridge, feed)
 
     cleaner = {"ranges": _clean_range_list, "weekly": _clean_weekly_list,
                "points": _clean_point_list}[kind]
@@ -274,20 +266,17 @@ async def api_deferred_feed(request: web.Request) -> web.Response:
     """Add or list deferred (one-off) feeds for a feeder.
 
     POST ``{"date": "2026-08-13", "time": "17:05", "a1": 0, "a2": 1}``
-    adds a deferred feed. GET lists pending ones. DELETE with ``{sound_id}``
-    in path removes one.
+    adds a deferred feed. GET lists pending ones. DELETE with ``{feed_id}``
+    in path removes one — which is how a one-off is cancelled.
 
-    The device picks this up on its next ``dev_feed_get`` poll, which the
-    heartbeat ``feed_get:1`` command triggers immediately.
+    Either change is pushed to the device straight away (`_send_feed`).
     """
     reg = request.app["registry"]
     hub = request.app["hub"]
     bridge = request.app["bridge"]
     d = _device_or_404(request)
 
-    feed = d.config.setdefault("feed_schedule", {
-        "schedule": [{"re": "1,2,3,4,5,6,7", "it": [], "itemJsonString": "[]"}],
-    })
+    feed = _feed_schedule(d)
     deferred = feed.setdefault("deferred", [])
 
     if request.method == "GET":
@@ -300,8 +289,7 @@ async def api_deferred_feed(request: web.Request) -> web.Response:
             return web.json_response({"error": "missing feed_id"}, status=400)
         feed["deferred"] = [d2 for d2 in deferred if d2.get("id") != feed_id]
         reg.save()
-        _push_feed_get(d, hub, bridge, feed)
-        return web.json_response({"ok": True})
+        return await _send_feed(d, hub, bridge, feed)
 
     body = await _json_body(request)
     date_str = body.get("date", "")
@@ -323,15 +311,62 @@ async def api_deferred_feed(request: web.Request) -> web.Response:
     secs_since_midnight = dt.hour * 3600 + dt.minute * 60 + dt.second
     feed_id = f"d_{dt.strftime('%Y%m%d')}_{secs_since_midnight}"
 
+    if any(d2.get("id") == feed_id for d2 in deferred):
+        return web.json_response(
+            {"error": "a feed is already scheduled at that minute"}, status=400)
     entry = {"id": feed_id, "a1": a1, "a2": a2, "fire_at": fire_at}
     deferred.append(entry)
     reg.save()
-
-    _push_feed_get(d, hub, bridge, feed)
-    return web.json_response({"ok": True, "feed": entry})
+    return await _send_feed(d, hub, bridge, feed)
 
 
-def _push_feed_get(d, hub, bridge, feed):
-    """Queue feed_get:1 heartbeat + MQTT property.set{feed}."""
+def _feed_schedule(d) -> dict:
+    """The device's stored feeding schedule, created empty if it has none."""
+    return d.config.setdefault("feed_schedule", {
+        "schedule": [{"re": "1,2,3,4,5,6,7", "it": [], "itemJsonString": "[]"}],
+    })
+
+
+async def _send_feed(d, hub, bridge, feed) -> web.Response:
+    """Hand the device its feeding plan now, by whichever transport is live.
+
+    Over MQTT as the cloud does it — `property.set{feed}` with `latest[]` built
+    in — because a device on MQTT stops polling the heartbeat, so the
+    `feed_get:1` heartbeat command alone never reached it: a one-off feed added
+    while the feeder was on MQTT sat unseen until its next reconnect. The
+    heartbeat command is still queued, for a device that is on HTTP.
+    """
     d.command_queue.append({"msgType": 1, "payload": {"feed_get": "1"},
                             "timestamp": int(time.time())})
+    wire = feed_wire(feed, time.time())
+    return await _deliver(hub, bridge, d, PROPERTY_SET_SUFFIX, make_mqtt_property_set(
+        {"feed": json.dumps(wire, separators=(",", ":"))}))
+
+
+async def api_upcoming_feeds(request: web.Request) -> web.Response:
+    """List the coming week's feeds, and skip or restore one day's meal.
+
+    GET answers ``{"feeds": [...]}`` — recurring meals (``kind: "meal"``, with
+    ``skipped``) and one-off feeds (``kind: "once"``), soonest first.
+
+    POST ``{"id": "s_20261218_32400", "skip": true}`` cancels that one day's
+    instance of a meal without touching the schedule; ``"skip": false`` puts it
+    back. One-off feeds are cancelled by deleting them (`api_deferred_feed`).
+    """
+    reg = request.app["registry"]
+    d = _device_or_404(request)
+    if not d.is_feeder:
+        return web.json_response({"error": "not a feeder"}, status=400)
+    feed = _feed_schedule(d)
+
+    if request.method == "GET":
+        return web.json_response({"feeds": upcoming_feeds(feed, time.time())})
+
+    body = await _json_body(request)
+    meal_id = body.get("id")
+    if not isinstance(meal_id, str) or not meal_id.startswith("s_"):
+        return web.json_response({"error": "missing meal id"}, status=400)
+    if not set_meal_skipped(feed, meal_id, bool(body.get("skip", True)), time.time()):
+        return web.json_response({"error": "no such upcoming meal"}, status=400)
+    reg.save()
+    return await _send_feed(d, request.app["hub"], request.app["bridge"], feed)
