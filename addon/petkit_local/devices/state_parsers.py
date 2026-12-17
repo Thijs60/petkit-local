@@ -415,6 +415,11 @@ def _parse_litter_camera(body: dict[str, Any]) -> dict[str, Any]:
         # invented. `ha/entities/sensors.py` publishes them for `t6` only.
         "packageState", "packState", "baggingState",
         "sealDoorState", "boxStoreState", "packageCount",
+        # The cartridge the box is using and when it was approved: what lets
+        # `http/handlers/package.py` answer a re-ask for a cartridge someone
+        # else (PetKit) approved with the box's own install time. Its sibling
+        # `packageSecret` is the cartridge's credential and stays out.
+        "packageSn", "packageInstall",
         # Where the T6 camera points: 0/1/2, a third of its 180 degrees each,
         # from the motor's step count (fw 951 `pk_motor_curr_location`). A
         # STATE field: no set handler reads it, which is why the Camera
@@ -641,7 +646,12 @@ def normalize_property_params(device_type: str, params: dict[str, Any]) -> dict[
     for key in ("cameraStatus", "sprayState", "boxState", "weightState",
                 "refreshState", "ota",
                 "discernPic", "aiAnalyse",
-                "sprayResetTime", "liquidReset"):
+                "sprayResetTime", "liquidReset",
+                # T6 bagging -- see `_parse_litter_camera`. Missing here, the
+                # bag sensors moved only when an event's snapshot came by.
+                "packageState", "packState", "baggingState",
+                "sealDoorState", "boxStoreState", "packageCount",
+                "packageSn", "packageInstall"):
         if key in params:
             flat[key] = params[key]
 

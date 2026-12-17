@@ -126,3 +126,31 @@ async def test_only_the_newest_cartridges_are_remembered():
             assert f"SN{package.MAX_REMEMBERED + 2:04d}" in kept
         finally:
             await client.close()
+
+
+async def test_a_cartridge_petkit_approved_keeps_the_boxs_time_and_count(monkeypatch):
+    """Approved by PetKit before this handler: the box re-asks after a bag load
+    and must hear ITS install time and count, not "now" and 0."""
+    monkeypatch.setattr(package.time, "time", lambda: 1797505000.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        client, device = await _client(tmp)
+        try:
+            device.state.update({"packageSn": SN, "packageInstall": 1797500313,
+                                 "packageCount": 3})
+            assert await _ask(client) == {"packageInstallTime": 1797500313, "count": 3}
+        finally:
+            await client.close()
+
+
+async def test_a_swapped_in_cartridge_does_not_inherit_the_old_ones_time(monkeypatch):
+    """Mid-swap the box still reports the OLD cartridge; the new serial must not
+    pick up its time or count."""
+    monkeypatch.setattr(package.time, "time", lambda: 1797505000.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        client, device = await _client(tmp)
+        try:
+            device.state.update({"packageSn": "20260319BA121854",
+                                 "packageInstall": 1795120001, "packageCount": 11})
+            assert await _ask(client) == {"packageInstallTime": 1797505000, "count": 0}
+        finally:
+            await client.close()
