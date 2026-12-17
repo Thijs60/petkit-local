@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A Purobot Ultra accepts a new bag cartridge without PetKit.** After a
+  cartridge swap the T6 asks the server to approve the new cartridge
+  (`dev_package_auth`) and refuses every cleaning (`package_U`) until it gets an
+  answer it accepts; the catch-all's empty reply never was. It is now answered
+  the way PetKit answers it, with the cartridge's install time and bags-used
+  count, both remembered per cartridge so a box asking again after loading the
+  bag or a reboot hears the same thing. The cartridge's tag secret is not
+  checked, as PetKit presumably does, and is not stored. The errors `hallP`
+  and `package_U` now read as text in the timeline.
+- **The visits-today count counts visits.** A visit's weighing and its toilet
+  report share one session and could each name the cat, so she was counted
+  twice and the "many visits" notification fired after fewer real visits.
 - **The camera no longer names a cat the scale rules out.** With two cats, the
   box's face match can name the one looking in rather than the one on the
   scale: a 4.46 kg visit by the 4.6 kg cat went to the 3.7 kg one. A face

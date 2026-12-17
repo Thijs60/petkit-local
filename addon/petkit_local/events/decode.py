@@ -79,13 +79,26 @@ RESULT: dict[int, str] = {
 RESULT_KITTEN = "canceled (kitten mode)"
 
 #: Hall-sensor and bin faults. `hallB` is ours -- 16 captures, present in no
-#: reference table -- and is graded a step lower than its documented siblings.
+#: reference table -- and is graded a step lower than its documented siblings,
+#: as are the two T6 bag faults below (`ERR_CAPTURE_ONLY`).
+#:
+#: `package_U` is the T6 refusing to clean because its bag cartridge is not set
+#: up: on 2026-12-17 it rejected every cleaning with it from a cartridge swap
+#: until the new cartridge was approved (`dev_package_auth`) and the bag loaded
+#: (`package_over`), whose arrival cleared it. `hallP` fired while that
+#: cartridge was being seated, alongside the bag store flipping state -- the
+#: same letter-per-sensor naming as the others, so the bag mechanism's own.
 ERR_TEXT: dict[str, str] = {
     "full": "bin full",
     "hallL": "hall sensor (L)",
     "hallT": "hall sensor (T)",
     "hallB": "hall sensor (B)",
+    "hallP": "hall sensor (P)",
+    "package_U": "bag cartridge not set up",
 }
+
+#: `ERR_TEXT` keys known from our own captures only, graded INFERRED.
+ERR_CAPTURE_ONLY = frozenset({"hallB", "hallP", "package_U"})
 
 #: Sentinels the device uses for "no error". `NULL` is a literal four-character
 #: string, not JSON null, and it is what all 22 captured code-5 events carry --
@@ -287,8 +300,8 @@ def decode_err(value: Any) -> tuple[str | None, str]:
             return None, codes.CONFIRMED
         known = ERR_TEXT.get(text)
         if known is not None:
-            # hallB is capture-only; its documented siblings are not.
-            grade = codes.INFERRED if text == "hallB" else codes.CONFIRMED
+            # Capture-only labels; their documented siblings are not.
+            grade = codes.INFERRED if text in ERR_CAPTURE_ONLY else codes.CONFIRMED
             return known, grade
         return text, UNKNOWN
     number = to_int(value, None)

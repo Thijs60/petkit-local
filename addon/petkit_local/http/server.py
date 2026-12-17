@@ -45,6 +45,7 @@ from petkit_local.http.handlers.upload_file_info import (
     handle_upload_file_info, wait_for_pending as wait_for_media_tasks,
 )
 from petkit_local.http.handlers.discern import handle_discern_pic, handle_discern_config, handle_faces
+from petkit_local.http.handlers.package import handle_package_auth
 from petkit_local.http.handlers.upload_log import (
     handle_upload_log_token, handle_upload_log_done,
 )
@@ -136,6 +137,7 @@ def create_app(registry: DeviceRegistry, config: dict) -> web.Application:
         app.router.add_route("*", f"{p}/dev_discern_config", handle_discern_config)
         app.router.add_route("*", f"{p}/dev_upload_log_token", handle_upload_log_token)
         app.router.add_route("*", f"{p}/dev_upload_log", handle_upload_log_done)
+        app.router.add_route("*", f"{p}/dev_package_auth", handle_package_auth)
 
         # Heartbeat comes as /6/poll/{type}/heartbeat OR /6/{type}/heartbeat.
         app.router.add_route("*", f"/{ver}/poll/{{device_type}}/heartbeat", handle_heartbeat)
