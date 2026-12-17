@@ -79,7 +79,9 @@ EXPECTED_ENTITY_COUNTS = {
     # 2026-08-12: replaced `enable_feed_video` button with individual switches
     # (feed_picture, eat_video, voice_prompt, voice_disturb_mode, disturb_mode)
     # and added selected_sound number + play_sound button. Net +6.
-    "d4h": 62, "d4sh": 66,
+    # 2026-12-17: the D4SH +6 for its feeding plan (`entities/feed_plan.py`):
+    # Next Feed, Upcoming Feed, Skip/Restore Feed, One-off Feed Time and Add.
+    "d4h": 62, "d4sh": 72,
     "w4": 28, "w5": 28, "ctw2": 28, "ctw3": 28, "w7h": 89,
     "k2": 12, "k3": 12,
 }

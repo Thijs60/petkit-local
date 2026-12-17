@@ -19,6 +19,7 @@ every device, a single bad command must not be allowed to cause one (see
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -37,7 +38,8 @@ from petkit_local.ha.categories import (
 from petkit_local.ha.command_router import CommandRouter
 from petkit_local.ha.entities.ble import get_ble_entities
 from petkit_local.ha.entities.pet import PET_SENSORS
-from petkit_local.ha.discovery import build_discovery_payload, discovery_topic
+from petkit_local.ha.discovery import EntityDef, build_discovery_payload, discovery_topic
+from petkit_local.ha.feed_plan import feed_plan_state
 from petkit_local.ha.timeline import PAGE_TOPIC, build_page, build_timeline
 from petkit_local.utils.coerce import to_float, to_int
 from petkit_local.utils.device_tools import PKPTZ, tool_url
@@ -137,6 +139,9 @@ class HAPublisher:
         self._client = None
         self._connected = False
         self._commands = CommandRouter(self, registry, ble_registry)
+        #: The options each live-option select was last announced with, by
+        #: device then key — what `publish_state` compares against.
+        self._live_options: dict[int, dict[str, list]] = {}
         #: Pending debounced Timeline rebuilds, by device id.
         self._timeline_tasks: dict[int, asyncio.Task] = {}
 
@@ -319,24 +324,15 @@ class HAPublisher:
         if not self._client or not self._connected:
             return
 
-        entities = get_entities_for_device(device)
-        state_topic = f"petkit-local/{device.petkit_id}/state"
-        device_name = f"PetKit {device.device_type.upper()} {device.serial_number}"
+        entities = _with_live_options(get_entities_for_device(device),
+                                      self._build_state(device))
 
         # Rebuild the command-routing index for this device.
         self._commands.set_entities(device.petkit_id, entities)
+        self._live_options[device.petkit_id] = _live_options_of(entities)
 
         for entity in entities:
-            topic = discovery_topic(entity, device.petkit_id, self._prefix)
-            payload = build_discovery_payload(
-                entity=entity,
-                device_id=device.petkit_id,
-                device_type=device.device_type,
-                device_name=device_name,
-                serial_number=device.serial_number,
-                state_topic=state_topic,
-            )
-            await self._emit(topic, json.dumps(payload), retain=True)
+            await self._emit_discovery(device, entity)
 
         # An empty retained config is how HA is told an entity is gone.
         for entity in get_retired_entities_for_device(device):
@@ -344,6 +340,19 @@ class HAPublisher:
                              retain=True)
 
         log.info("Published %d discovery configs for %s (id=%d)", len(entities), device.device_type, device.petkit_id)
+
+    async def _emit_discovery(self, device: Device, entity: EntityDef) -> None:
+        """Announce one entity of `device` (a retained config message)."""
+        payload = build_discovery_payload(
+            entity=entity,
+            device_id=device.petkit_id,
+            device_type=device.device_type,
+            device_name=f"PetKit {device.device_type.upper()} {device.serial_number}",
+            serial_number=device.serial_number,
+            state_topic=f"petkit-local/{device.petkit_id}/state",
+        )
+        await self._emit(discovery_topic(entity, device.petkit_id, self._prefix),
+                         json.dumps(payload), retain=True)
 
     async def unpublish_discovery(self, device: Device) -> None:
         """Remove every HA entity of `device` by publishing empty payloads."""
@@ -398,7 +407,29 @@ class HAPublisher:
 
         state_topic = f"petkit-local/{device.petkit_id}/state"
         state_data = self._build_state(device)
+        await self._refresh_live_options(device, state_data)
         await self._emit(state_topic, json.dumps(state_data), retain=True)
+
+    async def _refresh_live_options(self, device: Device, state_data: dict) -> None:
+        """Re-announce a select whose options moved on since it was announced.
+
+        Before the state, not after: HA drops a select state that is not one of
+        the options it holds, so the new list has to be there first. Only
+        devices that were announced at all are touched — one with no entry
+        has not been through `publish_discovery` yet, which will do it.
+        """
+        announced = self._live_options.get(device.petkit_id)
+        if not announced:
+            return
+        entities = _with_live_options(get_entities_for_device(device), state_data)
+        current = _live_options_of(entities)
+        if current == announced:
+            return
+        self._commands.set_entities(device.petkit_id, entities)
+        self._live_options[device.petkit_id] = current
+        for entity in entities:
+            if entity.options_path and current.get(entity.key) != announced.get(entity.key):
+                await self._emit_discovery(device, entity)
 
     async def publish_availability(self, device: Device) -> None:
         """Publish `online`/`offline` for every entity of the device."""
@@ -828,7 +859,41 @@ class HAPublisher:
             "feed_schedule": json.dumps(device.config.get("feed_schedule", {})),
             "capabilities": {ct: (ct in enabled) for ct in Device.CAPABILITY_TYPES},
             "local": {**LOCAL_DEFAULTS, **(device.config.get("local") or {})},
+            # The coming week of feeds, for the plan controls (ha/feed_plan.py).
+            # Only for a feeder: on anything else it would be an empty plan
+            # computed on every state report for nothing.
+            **({"feed_plan": feed_plan_state(device)} if device.is_feeder else {}),
         }
+
+
+def _dig(doc: Any, path: str) -> Any:
+    """The value at dot `path` in `doc`, or None anywhere along the way."""
+    for part in path.split("."):
+        if not isinstance(doc, dict):
+            return None
+        doc = doc.get(part)
+    return doc
+
+
+def _with_live_options(entities: list[EntityDef], state_data: dict) -> list[EntityDef]:
+    """`entities`, with each `options_path` select's options filled in from
+    `state_data`. A malformed block leaves the entity's static options."""
+    out = []
+    for entity in entities:
+        if entity.options_path:
+            live = _dig(state_data, entity.options_path) or {}
+            options = live.get("options") if isinstance(live, dict) else None
+            values = live.get("values") if isinstance(live, dict) else None
+            if (isinstance(options, list) and isinstance(values, list)
+                    and options and len(options) == len(values)):
+                entity = dataclasses.replace(entity, options=list(options),
+                                             option_values=list(values))
+        out.append(entity)
+    return out
+
+
+def _live_options_of(entities: list[EntityDef]) -> dict[str, list]:
+    return {e.key: [e.options, e.option_values] for e in entities if e.options_path}
 
 
 def _pet_on_device(pet: dict, device_id: int) -> bool:

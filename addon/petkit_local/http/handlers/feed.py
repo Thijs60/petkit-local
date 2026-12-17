@@ -232,6 +232,33 @@ def upcoming_feeds(feed: dict, now: float, days: int = UPCOMING_DAYS) -> list[di
     return result
 
 
+def add_one_off(feed: dict, fire_at: float, a1: int, a2: int) -> dict | None:
+    """Add a one-off feed at ``fire_at``; None if one is already set that minute.
+
+    Its id is the cloud's ``d_YYYYMMDD_SSSSS`` for that local time — and two
+    feeds in one minute would be one id twice in ``latest[]``.
+    """
+    lt = time.localtime(fire_at)
+    feed_id = (f"d_{time.strftime('%Y%m%d', lt)}_"
+               f"{lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec}")
+    deferred = feed.setdefault("deferred", [])
+    if any(isinstance(d, dict) and d.get("id") == feed_id for d in deferred):
+        return None
+    entry = {"id": feed_id, "a1": a1, "a2": a2, "fire_at": fire_at}
+    deferred.append(entry)
+    return entry
+
+
+def cancel_one_off(feed: dict, feed_id: str) -> bool:
+    """Remove one one-off feed; False if there was none with that id."""
+    deferred = feed.get("deferred") or []
+    remaining = [d for d in deferred if not (isinstance(d, dict) and d.get("id") == feed_id)]
+    if len(remaining) == len(deferred):
+        return False
+    feed["deferred"] = remaining
+    return True
+
+
 def set_meal_skipped(feed: dict, meal_id: str, skip: bool, now: float) -> bool:
     """Skip (or restore) one day's instance of a recurring meal.
 

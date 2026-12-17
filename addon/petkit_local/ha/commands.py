@@ -26,6 +26,7 @@ from typing import Any
 from petkit_local.devices.base import Device, Refused
 from petkit_local.devices.state_parsers import record_consumable_reset
 from petkit_local.events import codes
+from petkit_local.ha import feed_plan
 from petkit_local.ha.discovery import EntityDef
 from petkit_local.utils.coerce import to_bool, to_float, to_int
 from petkit_local.utils.const import DEVICE_TYPES_FEEDER_DUAL, DEVICE_TYPES_FEEDER_NEXT_GEN
@@ -373,11 +374,44 @@ def _feed_hopper(device: Device, which: int) -> Command:
     return _feed(device, n1, 0) if which == 1 else _feed(device, 0, n2)
 
 
+def _push_feed_plan(device: Device) -> Command:
+    """The feeder's whole plan as the cloud pushes it, `property.set{feed}`.
+
+    The heartbeat's `feed_get:1` is queued too, for a feeder on HTTP; one on
+    MQTT no longer polls the heartbeat and has only the push to go on.
+    """
+    device.command_queue.append({"msgType": 1, "payload": {"feed_get": "1"},
+                                 "timestamp": int(time.time())})
+    wire = feed_wire(device.config.get("feed_schedule") or {}, time.time())
+    return (PROPERTY_SET_SUFFIX, make_mqtt_property_set(
+        {"feed": json.dumps(wire, separators=(",", ":"))}))
+
+
+def _plan_action(change):
+    """A button that edits the feeding plan (`ha/feed_plan.py`), then pushes it.
+
+    A change that cannot be made — nothing chosen, no time set — is Refused,
+    so nothing is pushed and the plan is left as it was.
+    """
+    def action(device: Device) -> Command:
+        try:
+            change(device)
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+        return _push_feed_plan(device)
+    return action
+
+
 FEEDER_ACTIONS = {
     "feed": _feed_both,
     "feed_hopper_1": lambda device: _feed_hopper(device, 1),
     "feed_hopper_2": lambda device: _feed_hopper(device, 2),
     "cancel_manual_feed": _cancel_feed,
+    # One day of the plan, without touching the schedule (ha/feed_plan.py).
+    "skip_feed": _plan_action(feed_plan.skip_chosen),
+    "restore_feed": _plan_action(feed_plan.restore_chosen),
+    "add_one_off_feed": _plan_action(
+        lambda device: feed_plan.add_one_off_at_set_time(device, *_feed_amounts(device))),
     # HTTP endpoints in the cloud API; delivered as property.set locally (best-effort)
     "reset_desiccant": lambda device: (
         PROPERTY_SET_SUFFIX, make_mqtt_property_set({"desiccantTime": 0})),
@@ -596,15 +630,18 @@ def handle_ha_command(device: Device, entity: EntityDef,
             # A raw save is current-format by definition — the stamp keeps the
             # one-time minute migration (feed.migrate_minute_schedule) off it.
             parsed["v"] = 2
-            device.command_queue.append({"msgType": 1,
-                                         "payload": {"feed_get": "1"},
-                                         "timestamp": int(time.time())})
-            wire = feed_wire(parsed, time.time())
-            return (PROPERTY_SET_SUFFIX, make_mqtt_property_set(
-                {"feed": json.dumps(wire, separators=(",", ":"))}))
+            return _push_feed_plan(device)
         if key == "schedule" and isinstance(parsed, (dict, list)):
             return (PROPERTY_SET_SUFFIX, make_mqtt_property_set(
                 {"schedule": json.dumps(parsed, separators=(",", ":"))}))
+        return None
+
+    if comp == "select" and entity.key == "upcoming_feed":
+        # Only picks what Skip/Restore act on: stored here, sent nowhere.
+        try:
+            feed_plan.choose(device, payload)
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
         return None
 
     if comp not in ("switch", "number", "select", "time"):
@@ -624,7 +661,9 @@ def handle_ha_command(device: Device, entity: EntityDef,
         return privacy_commands(on)
 
     if entity.value_path.startswith(LOCAL_VALUE_PREFIX):
-        value = _coerce_number(payload) if comp != "switch" else _coerce_switch(payload)
+        value = (_coerce_switch(payload) if comp == "switch"
+                 else _coerce_time(payload) if comp == "time"
+                 else _coerce_number(payload))
         if value is None:
             log.warning("Could not coerce payload %r for entity '%s'", payload, entity.key)
             return None

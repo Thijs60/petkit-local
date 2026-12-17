@@ -29,6 +29,7 @@ from petkit_local.ha.entities.buttons import (
     LITTER_BUTTONS, LITTER_CAMERA_BUTTONS, LITTER_T6_BUTTONS, LITTER_T6_PTZ_BUTTONS,
 )
 from petkit_local.ha.entities.camera import CAMERA_ENTITIES
+from petkit_local.ha.entities.feed_plan import FEEDER_PLAN_ENTITIES
 from petkit_local.ha.entities.events import (
     FEEDER_EVENTS, FOUNTAIN_W7H_EVENTS, LITTER_EVENTS, TIMELINE_ENTITIES,
     TIMELINE_PAGE_ENTITIES,
@@ -291,7 +292,8 @@ CATEGORY_SPECS: dict[str, CategorySpec] = {
                      *FEEDER_NEXT_GEN_HALL_SENSORS)),
             ("d4sh", (*FEEDER_NEXT_GEN_SENSORS, *FEEDER_DUAL_HOPPER_SENSORS,
                       *FEEDER_NEXT_GEN_HALL_SENSORS,
-                      *FEEDER_DUAL_BUTTONS, *FEEDER_DUAL_NUMBERS)),
+                      *FEEDER_DUAL_BUTTONS, *FEEDER_DUAL_NUMBERS,
+                      *FEEDER_PLAN_ENTITIES)),
         ),
         # Four controls a D4SH cannot fill, and the reason is the same for each:
         # the field behind it is not in either of the two real reports in issue

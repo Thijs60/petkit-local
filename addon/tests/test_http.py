@@ -262,6 +262,10 @@ def test_a_command_is_labelled_with_a_msg_type_the_device_dispatches():
     from petkit_local.http.handlers.heartbeat import _to_heartbeat_content
 
     device = Device(device_type="d4sh", petkit_id=1, serial_number="F")
+    # Something for the feeding-plan buttons to act on; without it they refuse.
+    device.config["feed_schedule"] = {"schedule": [{"re": "1,2,3,4,5,6,7", "it": [
+        {"id": "n_32400", "t": 32400, "a1": 1, "a2": 1}]}], "v": 2}
+    device.config["local"] = {"oneOffTime": 43200}
     for key, build in ALL_ACTIONS.items():
         suffix, envelope = build(device)
         content = json.loads(_to_heartbeat_content(

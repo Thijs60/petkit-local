@@ -99,6 +99,12 @@ class EntityDef:
     #: shared state topic (for both the value and the attributes). For data
     #: too large or too slow to rebuild on every state report (the Timeline).
     topic: str = ""
+    #: For a select whose options change with time: dot path, into the state
+    #: document, of `{"options": [labels], "values": [values]}`, which replace
+    #: `options`/`option_values` per device each time it is announced. HA reads
+    #: a select's options only from its discovery config, so the publisher
+    #: re-announces the entity whenever they change (`HAPublisher.publish_state`).
+    options_path: str = ""
 
     @property
     def unique_id_suffix(self) -> str:

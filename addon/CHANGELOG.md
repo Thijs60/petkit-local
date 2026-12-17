@@ -9,6 +9,13 @@
   list of upcoming feeds the feeder is handed, the way the cloud lists a day's
   meals; the recurring meal stays in the schedule. A schedule save keeps the
   skips and one-offs.
+- **The same from Home Assistant, on a Dual-Hopper.** Six new entities:
+  *Next Feed* (a timestamp, with the coming week's feeds as attributes),
+  *Upcoming Feed* (a list of those feeds to pick from), *Skip Feed* and
+  *Restore Feed* (skip that meal for that day, cancel a one-off, undo a skip),
+  and *One-off Feed Time* with *Add One-off Feed*, which feeds the Hopper 1/2
+  Portions at the next time that clock time comes round. The list follows the
+  calendar: it is re-announced to Home Assistant whenever its feeds change.
 - **A one-off feed reaches a feeder on MQTT straight away.** Adding or
   cancelling one only queued a heartbeat command, and a feeder on MQTT stops
   polling the heartbeat, so the change sat unseen until it reconnected. It is

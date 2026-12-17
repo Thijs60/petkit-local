@@ -17,7 +17,13 @@ from aiohttp import web
 from petkit_local.devices import defaults
 from petkit_local.devices.base import encode_multi_range
 from petkit_local.ha.commands import PROPERTY_SET_SUFFIX, make_mqtt_property_set
-from petkit_local.http.handlers.feed import feed_wire, set_meal_skipped, upcoming_feeds
+from petkit_local.http.handlers.feed import (
+    add_one_off,
+    cancel_one_off,
+    feed_wire,
+    set_meal_skipped,
+    upcoming_feeds,
+)
 from petkit_local.utils.coerce import to_int
 from petkit_local.web.api._common import _deliver, _device_or_404, _json_body
 
@@ -287,7 +293,7 @@ async def api_deferred_feed(request: web.Request) -> web.Response:
             feed_id = request.match_info["feed_id"]
         except KeyError:
             return web.json_response({"error": "missing feed_id"}, status=400)
-        feed["deferred"] = [d2 for d2 in deferred if d2.get("id") != feed_id]
+        cancel_one_off(feed, feed_id)
         reg.save()
         return await _send_feed(d, hub, bridge, feed)
 
@@ -308,14 +314,9 @@ async def api_deferred_feed(request: web.Request) -> web.Response:
     if fire_at <= time.time():
         return web.json_response({"error": "time is in the past"}, status=400)
 
-    secs_since_midnight = dt.hour * 3600 + dt.minute * 60 + dt.second
-    feed_id = f"d_{dt.strftime('%Y%m%d')}_{secs_since_midnight}"
-
-    if any(d2.get("id") == feed_id for d2 in deferred):
+    if add_one_off(feed, fire_at, a1, a2) is None:
         return web.json_response(
             {"error": "a feed is already scheduled at that minute"}, status=400)
-    entry = {"id": feed_id, "a1": a1, "a2": a2, "fire_at": fire_at}
-    deferred.append(entry)
     reg.save()
     return await _send_feed(d, hub, bridge, feed)
 

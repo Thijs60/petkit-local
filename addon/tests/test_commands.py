@@ -350,7 +350,9 @@ def test_every_settable_control_has_settings_path():
                 # `local.` is the same kind of exemption for the same kind of
                 # reason: the per-hopper portion counts are our intent, not a
                 # device setting, and nothing pushes them anywhere.
-                if e.value_path.startswith(("capabilities.", "local.")):
+                # `feed_plan.` likewise: the Upcoming Feed select only picks
+                # what Skip/Restore act on (ha/feed_plan.py), sent nowhere.
+                if e.value_path.startswith(("capabilities.", "local.", "feed_plan.")):
                     continue
                 assert e.value_path.startswith("settings."), \
                     f"{dtype}: {e.component} '{e.key}' value_path={e.value_path!r}"
@@ -365,7 +367,12 @@ def test_a_command_id_stays_within_signed_int32():
     from petkit_local.ha.commands import ALL_ACTIONS
     device = Device(device_type="d4sh", petkit_id=1, serial_number="F")
     for name, make in ALL_ACTIONS.items():
-        result = make(device)
+        try:
+            result = make(device)
+        except Refused:
+            # The feeding-plan buttons refuse on a feeder with nothing planned;
+            # what they do send is a property.set like any other, covered below.
+            continue
         if result is None:
             continue
         _suffix, envelope = result

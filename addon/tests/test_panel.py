@@ -442,6 +442,16 @@ async def test_action_form_records_a_consumable_reset_like_the_entity_form():
         await c.close()
 
 
+#: The feeding-plan buttons (`ha/feed_plan.py`): they refuse on a feeder with
+#: nothing planned, and their push carries live countdowns.
+PLAN_ACTIONS = {"skip_feed", "restore_feed", "add_one_off_feed"}
+
+
+def _plan_ids(reply):
+    feed = json.loads(reply["envelope"]["params"]["feed"])
+    return [e["id"] for e in feed["latest"]]
+
+
 async def test_action_and_entity_forms_have_the_same_side_effects(monkeypatch):
     """The two request forms are the same press and must stay interchangeable.
 
@@ -468,8 +478,15 @@ async def test_action_and_entity_forms_have_the_same_side_effects(monkeypatch):
 
         for key in keys:
             reg_a, reg_b = DeviceRegistry(), DeviceRegistry()
-            reg_a.get_or_create(petkit_id=1, device_type=device_type, serial_number="SN")
-            reg_b.get_or_create(petkit_id=1, device_type=device_type, serial_number="SN")
+            for reg in (reg_a, reg_b):
+                dev = reg.get_or_create(petkit_id=1, device_type=device_type,
+                                        serial_number="SN")
+                if key in PLAN_ACTIONS:
+                    # Something for the feeding-plan buttons to act on.
+                    dev.config["feed_schedule"] = {"schedule": [{
+                        "re": "1,2,3,4,5,6,7",
+                        "it": [{"id": "n_32400", "t": 32400, "a1": 1, "a2": 1}]}], "v": 2}
+                    dev.config["local"] = {"oneOffTime": 43200}
             app_a, reg_a, _ = _panel(reg=reg_a, bridge=None)
             app_b, reg_b, _ = _panel(reg=reg_b, bridge=None)
             ca, cb = await _mk_client(app_a), await _mk_client(app_b)
@@ -483,7 +500,12 @@ async def test_action_and_entity_forms_have_the_same_side_effects(monkeypatch):
                 assert oa.get("suffix") == ob.get("suffix"), f"{device_type}/{key}"
                 if "envelope" in oa and "envelope" in ob:
                     assert oa["envelope"].get("method") == ob["envelope"].get("method")
-                    assert oa["envelope"].get("params") == ob["envelope"].get("params")
+                    # A plan push carries live countdowns, so two presses a
+                    # second apart differ there; compare which feeds it lists.
+                    if key in PLAN_ACTIONS:
+                        assert _plan_ids(oa) == _plan_ids(ob), f"{device_type}/{key}"
+                    else:
+                        assert oa["envelope"].get("params") == ob["envelope"].get("params")
                 assert _shape(reg_a.get(1)) == _shape(reg_b.get(1)), \
                     f"{device_type}/{key} left different state behind"
             finally:
