@@ -370,6 +370,16 @@ class Config:
         return f"{self.data_dir}/devicelogs"
 
     @property
+    def device_stream_dir(self) -> str:
+        """Where a device's live logcat stream is written (`patchers/logstream.py`).
+
+        A sibling of `device_log_dir`, not inside it: the two have different
+        retention, and the uploaded logs' small size cap would otherwise be
+        spent on the stream within hours.
+        """
+        return f"{self.data_dir}/devicestreams"
+
+    @property
     def overrides_path(self) -> Path:
         """Where the panel's live setting changes are persisted."""
         return Path(self.data_dir) / OVERRIDES_FILENAME

@@ -205,9 +205,11 @@ async function loadDeviceLogs() {
     pick.innerHTML = '<option value="">no logs yet</option>';
     const why = DEVLOG.reason
       ? `Cannot collect: ${DEVLOG_REASONS[DEVLOG.reason] || esc(DEVLOG.reason)}.`
-      : (r.enabled_devices || []).length
-        ? 'Collection is on. The device uploads on its own schedule — a reboot is the usual trigger.'
-        : 'No device has debug log collection turned on.';
+      : (r.stream_devices || []).length
+        ? 'Live log streaming is on. The first hour file appears within a minute of the device connecting.'
+        : (r.enabled_devices || []).length
+          ? 'Collection is on. The device uploads on its own schedule — a reboot is the usual trigger.'
+          : 'No device has debug log collection or live log streaming turned on.';
     document.getElementById('devLogView').innerHTML =
       `<p class="mut" style="padding:14px">${esc(why)}</p>`;
     document.getElementById('devLogDl').style.display = 'none';
@@ -218,7 +220,7 @@ async function loadDeviceLogs() {
   pick.innerHTML = DEVLOG.files
     .map(
       f =>
-        `<option value="${esc(f.rel)}" ${f.rel === DEVLOG.sel ? 'selected' : ''}>${esc(fmtTs(f.mtime))} · #${esc(f.device ?? '?')} · ${esc(fmtBytes(f.size))}</option>`,
+        `<option value="${esc(f.rel)}" ${f.rel === DEVLOG.sel ? 'selected' : ''}>${f.live ? 'live ' + esc(f.name.replace(/\.log$/, '')) : esc(fmtTs(f.mtime))} · #${esc(f.device ?? '?')} · ${esc(fmtBytes(f.size))}</option>`,
     )
     .join('');
   readDeviceLog();

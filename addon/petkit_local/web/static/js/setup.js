@@ -27,6 +27,7 @@ const RETENTION_LABELS = {
   wasteCheck: 'Waste photos',
   healthPic: 'Health photos',
   deviceLog: 'Device logs',
+  deviceLogStream: 'Live device logs',
   thumbnail: 'Thumbnail cache',
 };
 function numOrNull(id) {

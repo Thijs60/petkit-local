@@ -24,6 +24,7 @@ from petkit_local.http.handlers.upload_file_info import wait_for_pending as wait
 from petkit_local.media.retention import RetentionSweeper
 from petkit_local.media.stitch import EpisodeStitcher
 from petkit_local.mqtt.broker import ensure_self_signed, start_broker
+from petkit_local.patchers.logstream import DeviceLogStreamer
 from petkit_local.web.auth import PanelAuth
 from petkit_local.web.auth import describe as describe_panel_auth
 from petkit_local.web.panel import create_panel_app
@@ -143,6 +144,7 @@ async def start_background(services: Services, app_instance: web.Application) ->
         "data_dir": config.data_dir,
         "media_root": media_root,
         "device_log_root": config.device_log_dir,
+        "device_stream_root": config.device_stream_dir,
         # The panel reports WHY device logs cannot be collected, and an
         # unsplittable (or absent) bucket address is one of the two reasons.
         "bucket_endpoint": config.bucket_endpoint,
@@ -159,6 +161,13 @@ async def start_background(services: Services, app_instance: web.Application) ->
     # BEFORE `runner.setup()`, which freezes the Application and makes a new
     # key a DeprecationWarning today and an error under aiohttp 4.
     panel["go2rtc"] = go2rtc
+    # Live device-log streaming (patchers/logstream.py). Built here because the
+    # panel switches it per device and reports its state; its supervisor task
+    # is spawned with the other long-lived tasks below.
+    os.makedirs(config.device_stream_dir, exist_ok=True)
+    log_streamer = DeviceLogStreamer(registry, config.device_stream_dir,
+                                     bridge=mqtt_bridge, hub=hub)
+    panel["log_streamer"] = log_streamer
     # The device port's signature tally, so the panel can show it.
     panel["signature_ledger"] = app_instance.get(LEDGER_KEY)
     # Login in front of the panel when configured (web/auth.py). Installed
@@ -256,8 +265,10 @@ async def start_background(services: Services, app_instance: web.Application) ->
     sweeper = RetentionSweeper(event_store, retention_config,
                                log_root=config.device_log_dir,
                                raw_root=raw_root,
-                               thumb_root=f"{config.data_dir}/thumbs")
+                               thumb_root=f"{config.data_dir}/thumbs",
+                               stream_root=config.device_stream_dir)
     _spawn(app_instance, "retention-sweeper", sweeper.run())
+    _spawn(app_instance, "device-log-stream", log_streamer.supervise())
 
     # Joins each visit's rolling ~4s chunks into one continuous clip once
     # the episode goes quiet (see media/stitch.py).

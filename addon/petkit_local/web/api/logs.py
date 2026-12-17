@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from petkit_local.patchers.logstream import stream_enabled
 from petkit_local.utils.coerce import to_int
 from petkit_local.utils.paths import UnsafePathError, safe_join
 from petkit_local.web.api._common import (
@@ -211,14 +212,21 @@ async def api_capture_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "name": name})
 
 
-def _device_log_listing(root: str) -> list[dict[str, Any]]:
-    """Every uploaded log file under `root`, newest first.
+#: Path prefix that puts a file in the live-stream root rather than the upload
+#: root. Not a directory name a device can produce: the upload tree's first
+#: component is always a numeric device id (our own `pathPrefix`).
+LIVE_PREFIX = "live/"
 
-    Walks a tree an unauthenticated listener writes, so it runs in a thread for
-    the same reason `api_device_log_read` does.
-    """
+
+def _device_stream_root(request: web.Request) -> str:
+    """Where live logcat streams are written, or "" when there is none."""
+    return request.app["cfg"].get("device_stream_root", "")
+
+
+def _walk_logs(root: str, prefix: str = "") -> list[dict[str, Any]]:
+    """Every file under `root` whose first path component is a device id."""
     files: list[dict[str, Any]] = []
-    if not os.path.isdir(root):
+    if not root or not os.path.isdir(root):
         return files
     for dirpath, _dirs, names in os.walk(root):
         for name in names:
@@ -229,12 +237,24 @@ def _device_log_listing(root: str) -> list[dict[str, Any]]:
                 continue  # being written to, or vanished mid-walk
             rel = os.path.relpath(p, root).replace(os.sep, "/")
             files.append({
-                "rel": rel,
+                "rel": prefix + rel,
                 "name": name,
                 "device": to_int(rel.split("/")[0], None),
+                "live": bool(prefix),
                 "size": st.st_size,
                 "mtime": st.st_mtime,
             })
+    return files
+
+
+def _device_log_listing(root: str, stream_root: str = "") -> list[dict[str, Any]]:
+    """Every uploaded log and live-stream hour, newest first.
+
+    Walks trees an unauthenticated listener (uploads) and a device's own output
+    (streams) wrote, so it runs in a thread for the same reason
+    `api_device_log_read` does.
+    """
+    files = _walk_logs(root) + _walk_logs(stream_root, LIVE_PREFIX)
     files.sort(key=lambda f: f["mtime"], reverse=True)
     return files
 
@@ -249,7 +269,7 @@ async def api_device_logs(request: web.Request) -> web.Response:
     """
     root = _device_log_root(request)
     reg = request.app["registry"]
-    files = await asyncio.to_thread(_device_log_listing, root) if root else []
+    files = await asyncio.to_thread(_device_log_listing, root, _device_stream_root(request))
     want = to_int(request.query.get("device"), None)
     if want is not None:
         files = [f for f in files if f["device"] == want]
@@ -258,6 +278,7 @@ async def api_device_logs(request: web.Request) -> web.Response:
         "reason": _device_log_reason(request),
         "enabled_devices": [d.petkit_id for d in reg.all()
                             if d.config.get("log_upload_enabled", False)],
+        "stream_devices": [d.petkit_id for d in reg.all() if stream_enabled(d)],
         "files": files[:MAX_LOG_FILES],
         "total_bytes": sum(f["size"] for f in files),
     })
@@ -313,10 +334,13 @@ async def api_device_log_read(request: web.Request) -> web.StreamResponse:
     extended — which is also why collection is off until switched on.
     """
     root = _device_log_root(request)
+    rel = request.match_info["path"]
+    if rel.startswith(LIVE_PREFIX):
+        root, rel = _device_stream_root(request), rel[len(LIVE_PREFIX):]
     if not root:
         return web.json_response({"error": "not found"}, status=404)
     try:
-        path = safe_join(root, request.match_info["path"])
+        path = safe_join(root, rel)
     except UnsafePathError:
         return web.json_response({"error": "not found"}, status=404)
     if not os.path.isfile(path):

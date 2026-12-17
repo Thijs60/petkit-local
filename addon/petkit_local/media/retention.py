@@ -55,6 +55,10 @@ DEFAULT_RETENTION = {
     # history at that rate, and nothing survives a day regardless. Raise it in
     # the panel if you are chasing something that needs a longer window.
     "deviceLog": {"max_mb": 18, "max_days": 1},
+    # The live logcat stream (patchers/logstream.py), one file per hour. A T6
+    # writes ~40 MB a day, almost all of it periodic status lines; two weeks is
+    # enough to go back to a missed visit someone noticed days later.
+    "deviceLogStream": {"max_mb": 1024, "max_days": 14},
     # Staging for uploads whose `dev_upload_file_info_v2` never arrived — the
     # device rebooted mid-visit, a capability was toggled off between the PUT
     # and the report, a batch was lost. `media/pipeline.py` only deletes a raw
@@ -79,6 +83,10 @@ RAW_MIN_AGE_SEC = 3600.0
 #: file is the record. `(category, min_age)`.
 RAW_CATEGORY = "rawUpload"
 THUMBNAIL_CATEGORY = "thumbnail"
+#: The live logcat stream. Its newest file is the one being appended to, so it
+#: is never deleted before its hour is over, whatever the size cap says.
+DEVICE_STREAM_CATEGORY = "deviceLogStream"
+DEVICE_STREAM_MIN_AGE_SEC = 3600.0
 
 #: Key for the device-log caps above. Named once because it is both a retention
 #: category and the thing `sweep_device_logs` sweeps, which is not a media table.
@@ -330,7 +338,8 @@ async def sweep_directory(root: str, category: str, config: RetentionConfig,
 
 async def sweep_all(store: EventStore, config: RetentionConfig,
                     now: float | None = None, log_root: str = "",
-                    raw_root: str = "", thumb_root: str = "") -> dict:
+                    raw_root: str = "", thumb_root: str = "",
+                    stream_root: str = "") -> dict:
     """Run every category's sweep plus the event age cap.
 
     Returns one entry per `MEDIA_CATEGORIES` key, each `{deleted,
@@ -363,6 +372,9 @@ async def sweep_all(store: EventStore, config: RetentionConfig,
         raw_root, RAW_CATEGORY, config, now, min_age=RAW_MIN_AGE_SEC)
     summary[THUMBNAIL_CATEGORY] = await sweep_directory(
         thumb_root, THUMBNAIL_CATEGORY, config, now)
+    summary[DEVICE_STREAM_CATEGORY] = await sweep_directory(
+        stream_root, DEVICE_STREAM_CATEGORY, config, now,
+        min_age=DEVICE_STREAM_MIN_AGE_SEC)
     return summary
 
 
@@ -376,15 +388,16 @@ class RetentionSweeper:
 
     def __init__(self, store: EventStore, config: RetentionConfig,
                  interval: float = 600.0, log_root: str = "",
-                 raw_root: str = "", thumb_root: str = "") -> None:
+                 raw_root: str = "", thumb_root: str = "",
+                 stream_root: str = "") -> None:
         """`interval` is in seconds, and is only the gap BETWEEN passes.
 
         A sweep's own duration is not subtracted from it (see `run`), so this
         is a lower bound on the period, not a schedule.
 
-        `log_root`, `raw_root` and `thumb_root` are the three directory
-        stores — uploaded device logs, staged uploads awaiting their metadata,
-        and the thumbnail cache. Each empties to "skip that sweep",
+        `log_root`, `raw_root`, `thumb_root` and `stream_root` are the
+        directory stores — uploaded device logs, staged uploads awaiting their
+        metadata, the thumbnail cache and the live device-log streams. Each empties to "skip that sweep",
         which is what a build with no device-log collection wired up gets.
         """
         self._store = store
@@ -393,6 +406,7 @@ class RetentionSweeper:
         self._log_root = log_root
         self._raw_root = raw_root
         self._thumb_root = thumb_root
+        self._stream_root = stream_root
 
     async def run(self) -> None:
         """Sweep every `interval` seconds until cancelled.
@@ -409,7 +423,8 @@ class RetentionSweeper:
                 # sweep instead, batched per category.
                 summary = await sweep_all(
                     self._store, self._config, log_root=self._log_root,
-                    raw_root=self._raw_root, thumb_root=self._thumb_root)
+                    raw_root=self._raw_root, thumb_root=self._thumb_root,
+                    stream_root=self._stream_root)
                 if any(v.get("deleted") or v.get("removed") for v in summary.values()):
                     log.info("Retention sweep: %s", summary)
             except Exception:

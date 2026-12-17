@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A camera device's live log can be streamed to the add-on.** A new switch,
+  *Stream live log*, under the device's debug-log card, keeps a connection open
+  to the device and writes everything it logs into hourly files, browsable and
+  searchable in the Log tab next to the uploaded logs and kept 14 days (its own
+  retention budget, *Live device logs*). The device keeps only a few minutes of
+  log itself and uploads it at most every five minutes, so this is what can
+  explain something that happened at a given moment: on a Purobot Ultra, the
+  scale, radar and proximity readings and why a visit was or was not counted.
+  It installs a small listener on the device (busybox `nc` on port 7777,
+  reachable by anyone on the network while the switch is on), reinstalls it
+  after a reboot, and removes it when switched off.
 - **A feeder's plan can change for one day without touching its schedule.**
   The panel's "Schedule a Feed" section is now "Upcoming feeds": the coming
   week's meals, each with a Skip button (and Restore once skipped), next to the

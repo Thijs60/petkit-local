@@ -576,6 +576,40 @@ async function setTimezone(id, offset) {
 }
 
 onChange('set-log-upload', el => setLogUpload(Number(el.dataset.id), el.checked));
+onChange('set-log-stream', el => setLogStream(Number(el.dataset.id), el.checked));
+async function setLogStream(id, on) {
+  const r = await api('devices/' + id + '/logs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ log_stream_enabled: on }),
+  });
+  toast(
+    r.ok
+      ? on
+        ? 'Streaming — the first lines arrive within a minute'
+        : 'Stopped'
+      : 'Error: ' + (r.error || 'failed'),
+  );
+  loadDevices();
+}
+
+const STREAM_STATES = {
+  off: 'off',
+  no_ip: 'waiting for the device to report its IP address',
+  connecting: 'connecting',
+  installing: 'installing the log listener on the device',
+  waiting: 'waiting to retry',
+  streaming: 'streaming',
+};
+function streamStatus(s) {
+  if (!s || s.state === 'off') return '';
+  let t = STREAM_STATES[s.state] || s.state;
+  if (s.state === 'streaming' && s.last_line_at) t += `, last line ${relTime(s.last_line_at)}`;
+  if (s.lines) t += ` · ${s.lines} lines this session`;
+  if (s.file) t += ` · writing ${s.file}`;
+  if (s.error) t += ` (${s.error})`;
+  return t;
+}
 async function setLogUpload(id, on) {
   const r = await api('devices/' + id + '/logs', {
     method: 'POST',
@@ -755,7 +789,18 @@ function renderPanelBody(d) {
         : ''
     }</p>
     <div class="ctrls"><label class="ctrl"><span>Collect debug logs</span>
-      <span class="sw"><input type="checkbox" ${d.logInfo.log_upload_enabled ? 'checked' : ''} data-change="set-log-upload" data-id="${esc(d.id)}"><span class="sl"></span></span></label></div></div>`
+      <span class="sw"><input type="checkbox" ${d.logInfo.log_upload_enabled ? 'checked' : ''} data-change="set-log-upload" data-id="${esc(d.id)}"><span class="sl"></span></span></label>${
+        d.logInfo.stream_supported
+          ? `<label class="ctrl"><span>Stream live log${help(
+              'Keeps a connection open to the device and writes everything it logs, second by second, into hourly files here. The device only keeps a few minutes itself, so this is what can explain something that happened at a given moment. It installs a small listener on the device (port 7777, reachable by anyone on your network while this is on) and reinstalls it after a reboot. Switching it off removes the listener.',
+            )}</span>
+      <span class="sw"><input type="checkbox" ${d.logInfo.log_stream_enabled ? 'checked' : ''} data-change="set-log-stream" data-id="${esc(d.id)}"><span class="sl"></span></span></label>`
+          : ''
+      }</div>${
+        d.logInfo.log_stream_enabled && streamStatus(d.logInfo.stream)
+          ? `<p class="sub">Live log: ${esc(streamStatus(d.logInfo.stream))}</p>`
+          : ''
+      }</div>`
       : ''
   }
 

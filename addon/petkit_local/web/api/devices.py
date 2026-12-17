@@ -27,6 +27,7 @@ from petkit_local.ha.device_shell import SHELL_BUTTONS, run_shell_button
 from petkit_local.ha.ptz import PTZ_BUTTONS, send_pan
 from petkit_local.media.go2rtc import stream_urls_with_rtsp
 from petkit_local.mqtt.broker import delivery_view
+from petkit_local.patchers.logstream import stream_enabled
 from petkit_local.utils.coerce import to_float
 from petkit_local.utils.timeutil import offset_hours_for_locale
 from petkit_local.utils.const import device_display_name
@@ -186,11 +187,19 @@ def _ai_view(d: Device) -> dict[str, Any]:
 
 
 def _log_settings_view(d: Device, request: web.Request) -> dict[str, Any]:
-    """Debug-log collection state, plus why it cannot work if it cannot."""
+    """Debug-log collection state, plus why it cannot work if it cannot.
+
+    `stream` is the live logcat stream (`patchers/logstream.py`): offered only
+    for a camera device, the one kind known to run Linux with a `logcat`.
+    """
+    streamer = request.app.get("log_streamer")
     return {
         "ok": True,
         "log_upload_enabled": bool(d.config.get("log_upload_enabled", False)),
         "reason": _device_log_reason(request),
+        "stream_supported": bool(d.is_camera and streamer is not None),
+        "log_stream_enabled": stream_enabled(d),
+        "stream": streamer.status(d.petkit_id) if streamer is not None else None,
     }
 
 
@@ -513,9 +522,10 @@ async def api_ai_settings(request: web.Request) -> web.Response:
 
 
 async def api_device_log_settings(request: web.Request) -> web.Response:
-    """GET/POST whether this device may upload its own debug log to us.
+    """GET/POST whether this device may upload its own debug log to us, and
+    whether its live log is streamed (`log_stream_enabled`).
 
-    Answers `{"log_upload_enabled": bool}`. Per device rather than global,
+    Answers `_log_settings_view`. Per device rather than global,
     matching the media-capability and AI toggles: it decides what one device is
     told at `dev_upload_log_token`, and `http/bucket.py` checks it again on the
     upload itself so switching it off takes effect before the device's token
@@ -529,6 +539,14 @@ async def api_device_log_settings(request: web.Request) -> web.Response:
         if "log_upload_enabled" in body:
             d.config["log_upload_enabled"] = bool(body["log_upload_enabled"])
             reg.save()
+        if "log_stream_enabled" in body:
+            streamer = request.app.get("log_streamer")
+            on = bool(body["log_stream_enabled"])
+            if streamer is None or (on and not d.is_camera):
+                return web.json_response(
+                    {"ok": False, "error": "live log streaming is not available for this device"},
+                    status=400)
+            await streamer.set_enabled(d, on)
 
     return web.json_response(_log_settings_view(d, request))
 
