@@ -487,9 +487,11 @@ WRAPPER_FOOTER = """\
 #     `while true; do sleep 3600; done` over /app/bin/agora reads as dead on
 #     every check, and the watchdog respawns it forever.
 #
-# Hence camera bind-mounts the real tserver binary over agora rather than a
+# Hence camera bind-mounts a real video server over agora rather than a
 # placeholder: exec'ing ./agora starts the local streamer, the lsof check
-# passes, and the watchdog now supervises tserver for us.
+# passes, and the watchdog now supervises it for us. Which server is decided at
+# boot: ours (patchers/camera.py::PKSTREAM_NAME) where it is installed and runs,
+# else the firmware's tserver.
 BIND_MOUNT_TEMPLATES = {
     "mqtt": (
         "# MQTT TLS bypass: patched ctrl accepts any broker certificate\n"
@@ -503,9 +505,15 @@ BIND_MOUNT_TEMPLATES = {
         "# CA cert: cloud trusts our self-signed bucket certificate\n"
         "mount --bind {store}/ca_patched.crt /app/bin/ca.crt\n"
     ),
+    # -s, not -x: the shell runs an EMPTY file as a script that succeeds.
     "camera": (
-        "# Local camera: stock app_start.sh runs ./agora, which is tserver now\n"
-        "mount --bind /app/bin/tserver /app/bin/agora\n"
+        "# Local camera: stock app_start.sh runs ./agora, which is a LAN video\n"
+        "# server now: ours if it is installed and runs, else the firmware's\n"
+        "if [ -s {store}/pkstream ] && {store}/pkstream --check; then\n"
+        "  mount --bind {store}/pkstream /app/bin/agora\n"
+        "else\n"
+        "  mount --bind /app/bin/tserver /app/bin/agora\n"
+        "fi\n"
     ),
     # ssh: no bind-mount needed (dropbear is not replacing a stock binary)
 }
@@ -575,7 +583,7 @@ def generate_app_init_wrapper(active_patchers: set[str],
     Everything happens before the stock init is sourced, because the stock
     init is what starts the processes: a bind-mount that lands after it would
     only take effect on the following boot. There is deliberately no post-init
-    phase — camera reaches tserver through the agora bind-mount instead, which
+    phase — camera starts its server through the agora bind-mount instead, which
     also puts it under the watchdog.
     """
     lines = [WRAPPER_HEADER_TEMPLATE.format(
@@ -599,6 +607,26 @@ def build_wrapper_upload_cmd(active_patchers: set[str],
     content = generate_app_init_wrapper(active_patchers, device)
     escaped = content.replace("'", "'\\''")
     return f"printf '{escaped}' > {wrapper} && chmod +x {wrapper}"
+
+
+def build_wrapper_fetch_cmd(url: str, content: str,
+                            device: Device | None = None) -> str:
+    """Fetch the boot wrapper, and replace the current one only with a whole one.
+
+    This is the one file that can stop a device from starting. The firmware
+    runs it INSTEAD of the stock init whenever it exists (system_init.sh, `if
+    [ -f ... ]; then ... & exit 0`), so a download cut short would leave a
+    device with no app, no Wi-Fi and no ssh. Hence: under another name, checked
+    for size and by the device's own shell, then renamed. If anything fails the
+    old wrapper stays.
+    """
+    wrapper = app_init_wrapper_path(device)
+    new = f"{wrapper}.new"
+    return (
+        f"wget -q -O {new} {url} && [ $(wc -c < {new}) -eq {len(content.encode())} ] "
+        f"&& sh -n {new} && chmod +x {new} && {{ sync; mv {new} {wrapper}; sync; }} "
+        f"|| rm -f {new}"
+    )
 
 
 def build_wrapper_remove_cmd(device: Device | None = None) -> str:

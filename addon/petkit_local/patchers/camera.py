@@ -1,13 +1,23 @@
 """Local camera streaming patcher.
 
-Replaces the Agora P2P client with tserver (local HTTP video streamer, port
-80, zero auth) by bind-mounting one over the other, so the stock app_start.sh
-line `./agora &` starts the local streamer instead. tserver reads frames from
-the same POSIX shm `media` writes to, so it needs media running and nothing
-else.
+Replaces the Agora P2P client with a local HTTP video streamer (port 80, zero
+auth) by bind-mounting one over the other, so the stock app_start.sh line
+`./agora &` starts the local streamer instead. It reads frames from the same
+POSIX shm `media` writes to, so it needs media running and nothing else.
 
-No binary patching and no file of ours on the device — the whole patch is one
-line in the /system/app_init.sh wrapper.
+Two programs can be that streamer:
+
+* **pkstream**, ours (`web/static/bin/pkstream.c`), on the models in
+  `PKSTREAM_DEVICE_TYPES`. Installed in the patch store.
+* **tserver**, the firmware's own, everywhere else and wherever pkstream is
+  missing or does not run. It leaks on every connection — a frame copy of
+  30-40 KB and one more 2 MB mapping, neither ever freed: `avget_init` runs per
+  viewer and its counterpart `avget_done` is an empty function. Measured on a
+  T6 (fw 951, 68 MB RAM, 2026-12-22): a recorder reconnecting about once a
+  minute cost it 15 MB in under six hours.
+
+The boot wrapper picks (`common.BIND_MOUNT_TEMPLATES`), and pkstream itself
+starts tserver when it does not recognise the firmware's video buffer.
 
 **Never point Home Assistant's Generic Camera straight at the device.** HA's
 `stream` component opens the URL with PyAV and `av.open()` segfaults inside
@@ -17,14 +27,54 @@ below records the evidence and the second reason for it.
 from __future__ import annotations
 
 import logging
+import os
 from typing import TYPE_CHECKING
+
+from petkit_local.patchers.common import patched_file_path
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from petkit_local.devices.base import Device
 
 log = logging.getLogger(__name__)
 
-#: What tserver serves, on port 80. Measured against a T5 on 2026-07-31:
+#: Our streamer's name in the patch store. The boot wrapper spells it out too.
+PKSTREAM_NAME = "pkstream"
+#: Models whose video buffer pkstream was read from and checked against. It
+#: verifies the layout itself before serving, so another Ingenic model is
+#: probably one line here — but only after somebody has watched it work there.
+PKSTREAM_DEVICE_TYPES = frozenset({"t6"})
+#: What the install command prints once the file is in place and has run.
+PKSTREAM_INSTALLED = "PKSTREAM INSTALLED"
+_PKSTREAM_LOCAL = os.path.join(
+    os.path.dirname(__file__), "..", "web", "static", "bin", "pkstream-mipsel")
+
+
+def pkstream_binary(device: Device) -> bytes | None:
+    """The streamer to install on this device, or None to use its own."""
+    if device.device_type not in PKSTREAM_DEVICE_TYPES:
+        return None
+    with open(_PKSTREAM_LOCAL, "rb") as f:
+        return f.read()
+
+
+def pkstream_install_command(download_base: str, device: Device, size: int) -> str:
+    """Fetch pkstream, and put it in place only if it is whole and runs.
+
+    Renamed over the old one rather than written into it: on a re-apply the old
+    one is the running process's executable, which cannot be opened for writing.
+    """
+    path = patched_file_path(PKSTREAM_NAME, device)
+    return (
+        f'wget -q -O {path}.new "{download_base}/{PKSTREAM_NAME}" '
+        f"&& [ $(wc -c < {path}.new) -eq {size} ] "
+        f"&& chmod +x {path}.new && {path}.new --check "
+        f"&& {{ sync; mv {path}.new {path}; }} && echo {PKSTREAM_INSTALLED} "
+        f"|| rm -f {path}.new"
+    )
+
+
+#: What the device serves on port 80, whichever program does it. Measured
+#: against tserver on a T5 on 2026-07-31; pkstream serves the same two:
 #:
 #: * `main.flv?audio=1` / `sub.flv?audio=1` — H.264 (1056² and 528²) plus AAC at
 #:   16 kHz mono, verified over sustained reads both directly and through
@@ -46,11 +96,14 @@ log = logging.getLogger(__name__)
 #: of it is not a nicety — it is what makes the camera usable for more than one
 #: viewer.
 #:
+#: pkstream has no such cooldown and serves four viewers at once, but the models
+#: on tserver do, so nothing here may count on that.
+#:
 #: These are paths rather than one URL because tserver answers the same stream on
 #: every path it is given: `/snapshot.jpg`, `/jpeg` and `/cgi-bin/snapshot.cgi`
-#: all return `video/x-flv`. There is no still-image endpoint to point anything
-#: at, which is why HA gets a URL for its own camera stack rather than an MQTT
-#: camera entity fed with JPEGs.
+#: all return `video/x-flv` (pkstream answers 404). There is no still-image
+#: endpoint to point anything at, which is why HA gets a URL for its own camera
+#: stack rather than an MQTT camera entity fed with JPEGs.
 STREAM_PATHS = {
     "flv": "main.flv?audio=1",
     "sub_flv": "sub.flv?audio=1",
@@ -82,9 +135,9 @@ PATCHER_INFO = {
     "id": "camera",
     "name": "Local Camera Streaming",
     "description": (
-        "Replaces the Agora cloud video streaming client with tserver, a local "
-        "HTTP video server built into the firmware. This gives you direct LAN "
-        "access to the camera feed without going through PetKit's cloud.\n\n"
+        "Replaces the Agora cloud video streaming client with a local HTTP "
+        "video server. This gives you direct LAN access to the camera feed "
+        "without going through PetKit's cloud.\n\n"
         "Once applied, the add-on's bundled go2rtc republishes the feed as RTSP "
         "and the URL to use appears above - that is the one to give Home "
         "Assistant's Generic Camera, and it is also the Camera Stream URL "
@@ -94,31 +147,31 @@ PATCHER_INFO = {
         "with PyAV, which segfaults inside libav and restarts the whole of HA. "
         "go2rtc exists here to stand between the two, and it also spares "
         "the device a connection per viewer by keeping just one open.\n\n"
-        "What it does: bind-mounts /app/bin/tserver over /app/bin/agora, so the "
-        "stock startup line './agora &' launches the local streamer. Nothing is "
-        "written to the device - removing the patch and rebooting restores "
+        "What it does: bind-mounts a video server over /app/bin/agora, so the "
+        "stock startup line './agora &' launches it instead. On a Purobot Ultra "
+        "that is petkit-local's own server, one 83 KB file on the device; on "
+        "other models, or if ours is missing or does not run, it is the "
+        "firmware's own, tserver. Removing the patch and rebooting restores "
         "Agora exactly.\n\n"
+        "Why not tserver everywhere: it loses 30-40 KB of memory on every new "
+        "connection. Watching now and then does no harm, but a recorder that "
+        "reconnects often can use up a device's memory in hours. If you applied "
+        "this patch to a Purobot Ultra before our server existed, apply it again "
+        "to get it.\n\n"
         "Known side effect: the firmware watchdog logs 'kill agora' and 'reboot "
-        "agora' once a minute. Every stock process feeds the watchdog by calling "
-        "its own *_feed_dog; tserver is a different binary and never does, so "
-        "the watchdog decides Agora died. Measured on a T5 over 16 minutes: the "
-        "kill never lands, tserver keeps the same PID, its memory stays flat and "
-        "the device does not reboot - but the log says otherwise once a minute.\n\n"
+        "agora' once a minute, because neither server reports to it the way "
+        "Agora did. Both ignore the signal it sends, so nothing is restarted.\n\n"
         "The PetKit app's live view will stop working - use the RTSP URL above "
         "instead.\n\n"
-        "One rough edge: the device needs a few seconds between connections, so "
+        "One rough edge with tserver: it needs a few seconds between connections, so "
         "reopening the stream immediately after closing it can fail once. "
         "Waiting a moment and retrying works, and normal viewing does not hit "
         "it."
     ),
-    # Pure bind-mount: no file of ours lands on the device, so removal is just
-    # dropping the line from the wrapper and rebooting.
-    "files": [],
-    # No architecture: this bind-mounts one binary the device already ships
-    # over another. Both are whatever the device was built with.
+    # Only on the models that get pkstream; `rm -f` on the others is harmless.
+    "files": [PKSTREAM_NAME],
     "arch": None,
     # Conservative UI figure: what to tell the user BEFORE we know the model.
-    # writes no file of its own, but every patcher rewrites
-    # /system/app_init.sh — so the floor is the wrapper plus margin, not zero.
-    "needs_bytes": 131072,
+    # pkstream, the wrapper every patcher rewrites, and margin.
+    "needs_bytes": 196608,
 }

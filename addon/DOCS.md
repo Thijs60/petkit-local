@@ -176,12 +176,16 @@ Two things worth knowing:
 - **The device is only streamed from while somebody is watching.** go2rtc dials
   it on the first viewer and drops the connection after the last one leaves, so
   however many people watch, the device sees one connection.
-- **It wants a few seconds between connections.** Reopening the stream the
-  instant it was closed can fail once; waiting a moment and retrying works. That
-  is the device, not go2rtc — it behaves the same when opened directly.
+- **It wants a few seconds between connections**, except on a Purobot Ultra.
+  Reopening the stream the instant it was closed can fail once; waiting a moment
+  and retrying works. That is the firmware's own video server, not go2rtc — it
+  behaves the same when opened directly.
+- **On a Purobot Ultra, apply the patch again after updating.** The firmware's
+  video server loses a little memory on every connection, and a recorder that
+  reconnects often can use up the box's memory in hours. The patch now installs
+  petkit-local's own server there.
 
-There is no snapshot URL: the device answers every path with the same video
-stream, so the MQTT camera entity stays empty and the sensor carries the URL
+There is no snapshot URL: the device only serves video, so the MQTT camera entity stays empty and the sensor carries the URL
 instead.
 
 ## Provisioning over Bluetooth

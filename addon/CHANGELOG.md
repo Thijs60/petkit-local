@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A Purobot Ultra's camera stream no longer eats its memory.** The firmware's
+  own video server, which *Local Camera Streaming* puts on the LAN, loses
+  30-40 KB on every new connection and maps the video buffer again each time. A
+  recorder that reconnected about once a minute cost a T6 15 MB in under six
+  hours, and the box restarted when it ran out. The patch now installs
+  petkit-local's own server on a T6 (83 KB, same addresses). It serves four
+  viewers at once, needs no pause between connections, and only ever reads the
+  camera's buffer. If it is missing, does not run, or meets a firmware it does
+  not recognise, the firmware's server is used as before. **Apply the patch
+  again to get it.** Other models are unchanged.
+- **A patch that is interrupted can no longer stop a device from starting.**
+  Every patch rewrites the start script the device runs at boot, and downloaded
+  it straight over the old one: cut short, it would have left a device with no
+  app and no Wi-Fi. It is now fetched under another name, checked for size and
+  syntax by the device itself, and only then renamed into place.
 - **A camera device's live log can be streamed to the add-on.** A new switch,
   *Stream live log*, under the device's debug-log card, keeps a connection open
   to the device and writes everything it logs into hourly files, browsable and

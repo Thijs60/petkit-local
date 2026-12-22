@@ -123,3 +123,28 @@ the camera.
 Rebuild with [`build-pkptz.sh`](build-pkptz.sh); the build is reproducible
 (same SHA-256 on every run).
 
+## `pkstream-mipsel`
+
+Serves a Purobot Ultra's (T6) live video on the LAN: `/main.flv` and `/sub.flv`
+on port 80, `?audio=1` for sound (source [`pkstream.c`](pkstream.c)). The
+`camera` patcher installs it in the patch store and the boot wrapper
+bind-mounts it over `/app/bin/agora`; without it, or if it does not run, the
+firmware's own `tserver` is mounted there instead.
+
+It exists because `tserver` leaks on every connection. `pkstream` maps the
+firmware's video buffer once, read-only, and never takes its lock, so it cannot
+hold up or damage the firmware's camera. The buffer's layout was read from
+firmware 951 and is checked at start-up: if the frames do not chain up, it runs
+`tserver` itself.
+
+| | |
+|---|---|
+| Target | `ELF 32-bit LSB executable, MIPS32 rel2, static` (musl, soft-float) |
+| Devices | T6 |
+| Size | 82,564 bytes |
+| SHA-256 | `2cd4418818359d53b24df4c4f7322921f6121639c2c62a9a2dceae182240ad5b` |
+| Compiler | Zig 0.17.1 (`zig cc -target mipsel-linux-musleabi -mcpu=mips32r2`) |
+
+Rebuild with [`build-pkstream.sh`](build-pkstream.sh); the build is reproducible.
+`tests/test_pkstream.py` compiles the same source for the machine it runs on and
+tests it against a stand-in camera.

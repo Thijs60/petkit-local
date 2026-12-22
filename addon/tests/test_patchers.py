@@ -3,6 +3,8 @@ and the unified app_init.sh wrapper generator."""
 import json
 import os
 
+import pytest
+
 from petkit_local.devices.base import Device
 from petkit_local.patchers.common import (
     build_run_cmd,
@@ -277,6 +279,83 @@ async def test_talk_apply_stages_sink_and_wrapper(monkeypatch, tmp_path):
     assert get_staged_path(TALK_SINK_NAME, 7654) is None
 
 
+async def _apply_camera(monkeypatch, tmp_path, device_type, answer):
+    """Apply the camera patch with a scripted device; what it was told and shown."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from petkit_local.patchers.camera import PKSTREAM_NAME
+    from petkit_local.patchers.common import get_staged_path
+    from petkit_local.web.api import patchers as P
+
+    captured, staged = [], []
+
+    async def run(d, ip, command, **kw):
+        captured.append(command)
+        path = get_staged_path(PKSTREAM_NAME, d.petkit_id)
+        staged.append(path and open(path, "rb").read())
+        return answer
+
+    space = AsyncMock(return_value="space ok")
+    monkeypatch.setattr(P, "detect_patch_storage_dir", AsyncMock(return_value="/system"))
+    monkeypatch.setattr(P, "ensure_space_for", space)
+    monkeypatch.setattr(P, "run_cmd_capture", run)
+    monkeypatch.setattr(P, "send_run_cmd", AsyncMock(return_value="heartbeat"))
+    monkeypatch.setattr(P, "wait_for_heartbeat", AsyncMock(return_value=True))
+    monkeypatch.setattr(P.asyncio, "sleep", AsyncMock())
+    hub = MagicMock()
+    d = Device(device_type=device_type, petkit_id=7655, serial_number="SN")
+    app = {"registry": MagicMock(), "bridge": None, "cfg": {"data_dir": str(tmp_path)}}
+    await P._patcher_apply(d, "camera", "192.168.1.50",
+                           "http://host/patcher/download/7655", hub, app)
+    assert "camera" in P._get_active_patchers(d)
+    assert get_staged_path(PKSTREAM_NAME, 7655) is None
+    said = "\n".join(str(c.args[2]) for c in hub.publish.call_args_list)
+    return captured, staged, space.await_args.kwargs["write_bytes"], said
+
+
+async def test_camera_apply_installs_our_server_on_a_t6(monkeypatch, tmp_path):
+    from petkit_local.patchers.camera import PKSTREAM_INSTALLED
+
+    (command,), (binary,), write_bytes, said = await _apply_camera(
+        monkeypatch, tmp_path, "t6", PKSTREAM_INSTALLED)
+    assert binary[:4] == b"\x7fELF" and write_bytes == len(binary)
+    # Checked for size and tried out under another name, then renamed: the one
+    # in place may be running.
+    assert '-O /system/pkstream.new "http://host/patcher/download/7655/pkstream"' in command
+    assert f"-eq {len(binary)} ]" in command
+    order = [command.index(s) for s in ("wget", "chmod +x", "--check", "mv ")]
+    assert order == sorted(order)
+    assert "installed and runs" in said and "WARNING" not in said
+
+
+@pytest.mark.parametrize("answer", [None, "", "Illegal instruction"])
+async def test_camera_apply_goes_on_without_our_server(monkeypatch, tmp_path, answer):
+    """The wrapper falls back to tserver, so a failed install is a warning."""
+    *_, said = await _apply_camera(monkeypatch, tmp_path, "t6", answer)
+    assert "WARNING" in said and "installed and runs" not in said
+
+
+async def test_camera_apply_leaves_other_models_on_tserver(monkeypatch, tmp_path):
+    captured, _, write_bytes, said = await _apply_camera(monkeypatch, tmp_path, "t5", "unused")
+    assert captured == [] and write_bytes == 0 and "WARNING" not in said
+
+
+def test_wrapper_camera_prefers_our_server_and_falls_back_to_tserver():
+    w = generate_app_init_wrapper({"camera"})
+    ours = w.index("mount --bind /system/pkstream /app/bin/agora")
+    test = w.index("if [ -s /system/pkstream ] && /system/pkstream --check; then")
+    fallback = w.index("mount --bind /app/bin/tserver /app/bin/agora")
+    assert test < ours < w.index("\nelse\n") < fallback < w.index("\nfi\n")
+
+
+def test_removing_camera_deletes_our_server():
+    from petkit_local.patchers.camera import PATCHER_INFO
+    from petkit_local.patchers.common import patcher_device_files
+
+    d = Device(device_type="t6", petkit_id=1, serial_number="SN")
+    assert patcher_device_files(PATCHER_INFO, d) == ["/system/pkstream"]
+
+
 def test_wrapper_all_three():
     w = generate_app_init_wrapper({"mqtt", "cacert", "camera"})
     assert "mount --bind /system/ctrl_patched /app/bin/ctrl" in w
@@ -430,6 +509,42 @@ def test_ssh_install_commands_use_opt_on_axera():
     assert "/opt/dbkey_ecdsa" in cmd
     assert "/opt/test_case_root" in cmd
     assert "/system/dropbear" not in cmd
+
+
+# --- build_wrapper_fetch_cmd ---
+
+def test_the_boot_wrapper_is_only_replaced_by_a_whole_one():
+    """A cut-off wrapper would leave the device unable to start anything."""
+    from petkit_local.patchers.common import build_wrapper_fetch_cmd
+
+    d = Device(device_type="t6", petkit_id=1, serial_number="SN")
+    cmd = build_wrapper_fetch_cmd("http://host/app_init.sh", "#!/bin/sh\ntrue\n", d)
+    assert "-O /system/app_init.sh.new http://host/app_init.sh" in cmd
+    order = [cmd.index(s) for s in ("wget", "-eq 15 ]", "sh -n", "chmod +x", "mv ", "|| rm -f")]
+    assert order == sorted(order)
+    assert cmd.count("/system/app_init.sh;") == 1  # the rename's target, and nowhere else
+
+
+async def test_applying_and_removing_never_write_the_wrapper_in_place(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from petkit_local.web.api import patchers as P
+
+    send = AsyncMock(return_value="heartbeat")
+    monkeypatch.setattr(P, "detect_patch_storage_dir", AsyncMock(return_value="/system"))
+    monkeypatch.setattr(P, "ensure_space_for", AsyncMock(return_value="ok"))
+    monkeypatch.setattr(P, "send_run_cmd", send)
+    monkeypatch.setattr(P, "wait_for_heartbeat", AsyncMock(return_value=True))
+    monkeypatch.setattr(P.asyncio, "sleep", AsyncMock())
+    d = Device(device_type="t5", petkit_id=7656, serial_number="SN")
+    app = {"registry": MagicMock(), "bridge": None, "cfg": {"data_dir": str(tmp_path)}}
+    base = "http://host/patcher/download/7656"
+    await P._patcher_apply(d, "camera", "192.168.1.50", base, MagicMock(), app)
+    await P._patcher_apply(d, "talk", "192.168.1.50", base, MagicMock(), app)
+    await P._patcher_remove(d, "talk", "192.168.1.50", base, MagicMock(), app)
+    told = [c.args[1] for c in send.await_args_list if "/app_init.sh " in c.args[1]]
+    assert len(told) == 3
+    assert all("-O /system/app_init.sh.new " in t and "sh -n" in t for t in told)
 
 
 # --- build_wrapper_upload_cmd ---

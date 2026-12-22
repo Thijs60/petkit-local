@@ -141,9 +141,10 @@ subscribes to raises nothing, so a stale `True` does not fail — it swallows th
 A device uploads to `http/bucket.py` under a key it chose. `media/pipeline.py` decrypts it, remuxes
 it, gives it a path a human can read, and records a row. Recordings arrive as many ~4-second chunks;
 `media/stitch.py` joins each episode into one file and deletes the sources only after verifying the
-result. `media/go2rtc.py` runs go2rtc in front of the device's own stream, because the device
-refuses a second connection for several seconds and because Home Assistant's camera stack segfaults
-reading its FLV directly.
+result. `media/go2rtc.py` runs go2rtc in front of the device's own stream, because the firmware's
+video server refuses a second connection for several seconds and because Home Assistant's camera
+stack segfaults reading its FLV directly. On a T6 the camera patch replaces that server with ours,
+`web/static/bin/pkstream.c`: the firmware's leaks memory on every connection.
 
 ## Where the knowledge lives
 

@@ -21,13 +21,16 @@ from aiohttp import web
 from petkit_local.patchers.cacert import (
     PATCHER_INFO as CACERT_PATCHER, load_our_cert, patch_ca_bundle,
 )
-from petkit_local.patchers.camera import PATCHER_INFO as CAMERA_PATCHER
+from petkit_local.patchers.camera import (
+    PATCHER_INFO as CAMERA_PATCHER, PKSTREAM_INSTALLED, PKSTREAM_NAME,
+    pkstream_binary, pkstream_install_command,
+)
 from petkit_local.patchers.cloud import PATCHER_INFO as CLOUD_PATCHER, patch_cloud
 from petkit_local.patchers.common import (
     DEVICE_HTTPD_PORT, TALK_SINK_NAME, TALK_SINK_SCRIPT, app_init_wrapper_path,
-    build_wrapper_remove_cmd, cleanup_staged, detect_patch_storage_dir,
+    build_wrapper_fetch_cmd, build_wrapper_remove_cmd, cleanup_staged, detect_patch_storage_dir,
     download_from_device, ensure_space_for, generate_app_init_wrapper, md5hex,
-    patched_file_path, patcher_device_files, send_run_cmd, stage_file,
+    patched_file_path, patcher_device_files, run_cmd_capture, send_run_cmd, stage_file,
     wait_for_heartbeat,
 )
 from petkit_local.patchers.mqtt import PATCHER_INFO as MQTT_PATCHER, patch_ctrl
@@ -368,13 +371,33 @@ async def _patcher_apply(d: Device, patcher_id: str, device_ip: str, download_ba
             cleanup_staged(TALK_SINK_NAME, did)
 
     else:
-        # camera writes no file of its own — but the wrapper below is still a
-        # write to persistent storage, and a full filesystem is exactly why
-        # that would fail silently, leaving the patch marked active but inert.
+        # camera. Without a server of ours for this model it writes no file of
+        # its own — but the wrapper below is still a write to persistent
+        # storage, and a full filesystem is exactly why that would fail
+        # silently, leaving the patch marked active but inert. The old copy is
+        # not credited: a re-apply holds both until the rename.
+        server = pkstream_binary(d)
         hub.publish("patcher", did, f"{P} checking free space on device...")
         hub.publish("patcher", did, f"{P} " + await ensure_space_for(
-            d, device_ip, write_bytes=0, targets=[wrapper_path], bridge=bridge,
-            mount=storage_dir))
+            d, device_ip, write_bytes=len(server or b""), targets=[wrapper_path],
+            bridge=bridge, mount=storage_dir))
+        if server:
+            hub.publish("patcher", did, f"{P} installing our video server ({len(server)} bytes)...")
+            stage_file(PKSTREAM_NAME, server, did)
+            try:
+                answer = await run_cmd_capture(
+                    d, device_ip, pkstream_install_command(download_base, d, len(server)),
+                    bridge=bridge, timeout=90)
+            finally:
+                cleanup_staged(PKSTREAM_NAME, did)
+                await send_run_cmd(d, "killall httpd 2>/dev/null", bridge)
+            if PKSTREAM_INSTALLED in (answer or ""):
+                hub.publish("patcher", did, f"{P} video server installed and runs on this device")
+            else:
+                # Not a failure: the boot wrapper falls back to tserver.
+                hub.publish("patcher", did, f"{P} WARNING: could not confirm our video server "
+                            f"({(answer or 'no answer from the device').strip()[:200]}) - the "
+                            "device will use its own if ours is missing")
 
     active = _get_active_patchers(d)
     active.add(patcher_id)
@@ -385,8 +408,7 @@ async def _patcher_apply(d: Device, patcher_id: str, device_ip: str, download_ba
     stage_file("app_init.sh", wrapper_content.encode(), did)
     await send_run_cmd(
         d,
-        f"wget -q -O {wrapper_path} {download_base}/app_init.sh && "
-        f"chmod +x {wrapper_path}",
+        build_wrapper_fetch_cmd(f"{download_base}/app_init.sh", wrapper_content, d),
         bridge,
     )
     # Wait for the device to actually fetch the file BEFORE cleaning it up.
@@ -420,14 +442,13 @@ async def _patcher_remove(d: Device, patcher_id: str, device_ip: str, download_b
     P = f"[{patcher_id}]"
     await detect_patch_storage_dir(d, device_ip, bridge=bridge)
     reg.save()
-    wrapper_path = app_init_wrapper_path(d)
 
     active = _get_active_patchers(d)
     active.discard(patcher_id)
     _save_active_patchers(d, active, reg)
 
     pinfo = ALL_PATCHERS[patcher_id]
-    # A pure bind-mount patcher (camera) puts no file on the device, and
+    # A patcher that declares no file has nothing to delete, and
     # busybox `rm -f` with no operands prints its usage and exits non-zero —
     # which would be a confusing failure for a step that has nothing to do.
     file_paths = patcher_device_files(pinfo, d)
@@ -444,8 +465,7 @@ async def _patcher_remove(d: Device, patcher_id: str, device_ip: str, download_b
         await send_run_cmd(
             d,
             f"{cleanup_cmds}; "
-            f"wget -q -O {wrapper_path} {download_base}/app_init.sh && "
-            f"chmod +x {wrapper_path}",
+            + build_wrapper_fetch_cmd(f"{download_base}/app_init.sh", wrapper_content, d),
             bridge,
         )
         # Same wait-then-cleanup as apply: the staged file must survive until

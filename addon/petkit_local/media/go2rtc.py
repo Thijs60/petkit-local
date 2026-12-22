@@ -10,7 +10,9 @@ Two faults, both measured on a T5:
   and without, and NOT reproducible with `av.open` in isolation (single, looped,
   three-concurrent, or with HA's own options), so it needs HA's threading
   context. That makes it an HA/PyAV bug we cannot fix and have to route around.
-* **tserver needs seconds between connections.** Opened back to back it refuses
+* **tserver needs seconds between connections.** (A Purobot Ultra with the
+  camera patch re-applied runs our `pkstream` instead, which does not; every
+  other model is still on tserver.) Opened back to back it refuses
   the second one; the same pair six seconds apart both succeed. Three concurrent
   opens serve one and refuse two. So it is a cooldown, not an alternation — and
   anything that opens a stream per viewer runs into it.
